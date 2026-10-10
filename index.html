@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a1622">
+<title>FOIL RUSH — Downwind Foil, Presqu'île de Crozon</title>
+<style>
+  :root{
+    --ink:#0a1622; --foam:#eef6f8; --sun:#ffd23f; --red:#d8452f; --teal:#2fa6a0;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--ink);
+    font-family:"Trebuchet MS","Gill Sans","DejaVu Sans",system-ui,sans-serif;color:#fff;
+    -webkit-user-select:none;user-select:none}
+  #c{position:absolute;inset:0}
+
+  /* ---------- HUD ---------- */
+  .hud{position:absolute;pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.65)}
+  #speedbox{top:max(14px,env(safe-area-inset-top));left:16px;display:flex;align-items:center;gap:12px}
+  #gauge{width:78px;height:78px;position:relative;flex:0 0 auto}
+  #gauge svg{position:absolute;inset:0;overflow:visible}
+  #knNeedle{transform-origin:39px 39px;transition:transform .09s linear}
+  #speedval{font-size:40px;font-weight:800;letter-spacing:-1px;line-height:1}
+  #speedunit{font-size:11px;letter-spacing:3px;opacity:.8;font-weight:700}
+  #speedbar{width:132px;height:7px;background:rgba(4,18,30,.55);border:1px solid rgba(255,255,255,.35);
+    border-radius:4px;margin-top:6px;overflow:hidden}
+  #speedfill{height:100%;width:0%;background:linear-gradient(90deg,var(--teal),var(--sun));transition:width .1s linear}
+
+  #info{top:max(14px,env(safe-area-inset-top));right:16px;text-align:right;font-size:13px;font-weight:700;letter-spacing:1.5px}
+  #info .v{font-size:19px;font-weight:800;letter-spacing:.5px}
+  #timebar{margin-top:8px;width:190px;height:6px;background:rgba(4,18,30,.55);
+    border:1px solid rgba(255,255,255,.3);border-radius:4px;overflow:hidden;margin-left:auto}
+  #progfill{height:100%;width:0%;background:linear-gradient(90deg,#8fd6ff,var(--sun));transition:width .15s linear}
+
+  #statebar{top:50%;left:16px;transform:translateY(-50%);display:flex;align-items:flex-end;gap:10px}
+  #ridepct{width:9px;height:150px;background:rgba(4,18,30,.55);border:1px solid rgba(255,255,255,.35);
+    border-radius:5px;position:relative;overflow:hidden}
+  #ridefill{position:absolute;bottom:0;left:0;width:100%;height:0%;background:linear-gradient(0deg,var(--teal),#9be7ff);
+    transition:height .1s linear}
+  #state{font-size:13px;font-weight:800;letter-spacing:2.5px;writing-mode:vertical-rl;transform:rotate(180deg)}
+  #state.good{color:#9be7ff} #state.bad{color:#ffb27a}
+  #combo{position:absolute;top:50%;left:50%;transform:translate(-50%,-190px);font-size:34px;font-weight:900;
+    color:var(--sun);letter-spacing:1px;text-shadow:0 3px 0 rgba(0,0,0,.6)}
+  #msg{top:26%;left:50%;transform:translateX(-50%);font-size:19px;font-weight:800;letter-spacing:3px;
+    text-align:center;white-space:nowrap;opacity:0;transition:opacity .18s;color:var(--sun)}
+
+  /* ---------- controls ---------- */
+  /* cardio */
+  #cardiobox{position:absolute;top:118px;left:16px;width:176px;pointer-events:none}
+  #cardiobox .lab{font-size:9.5px;letter-spacing:3px;opacity:.8;font-weight:800;margin-bottom:3px}
+  #cardiobar{height:11px;background:rgba(4,18,30,.6);border:1px solid rgba(255,255,255,.35);border-radius:6px;overflow:hidden}
+  #cardiofill{height:100%;width:100%;background:linear-gradient(90deg,#39d98a,#ffd23f);transition:width .08s linear}
+  #cardiobar.low #cardiofill{background:linear-gradient(90deg,#ff5b3a,#ff9a3a)}
+  #cardiobar.low{border-color:#ff7a5a;animation:pulse .7s infinite}
+  @keyframes pulse{50%{opacity:.55}}
+
+  /* toggles */
+  #toggles{position:absolute;top:max(14px,env(safe-area-inset-top));left:200px;display:flex;gap:7px;pointer-events:auto}
+  .pill{font-family:inherit;font-size:10px;font-weight:800;letter-spacing:1.6px;padding:7px 11px;border-radius:999px;
+    border:1.5px solid rgba(255,255,255,.3);background:rgba(6,20,32,.6);color:#cfe0ec;cursor:pointer}
+  .pill.on{background:#ffd23f;color:#161616;border-color:#fff}
+
+  /* swell-behind graph */
+  #bumpwrap{position:absolute;left:16px;bottom:196px;width:236px;pointer-events:none;
+    background:rgba(4,18,30,.52);border:1px solid rgba(255,255,255,.22);border-radius:8px;padding:5px 6px 4px}
+  #bumpwrap .lab{font-size:9px;letter-spacing:2.4px;opacity:.85;font-weight:800;margin-bottom:2px;
+    display:flex;justify-content:space-between}
+  #bumpwrap .lab i{font-style:normal;opacity:.65}
+  #bumpgraph{display:block;width:224px;height:58px}
+
+  /* bump badge */
+  #bump{position:absolute;left:50%;bottom:172px;transform:translateX(-50%);font-size:13px;font-weight:900;
+    letter-spacing:3px;color:#7ef0b0;opacity:0;transition:opacity .12s;pointer-events:none;
+    text-shadow:0 2px 0 #000}
+
+  #paddle{
+    position:absolute;left:max(22px,env(safe-area-inset-left));bottom:max(26px,env(safe-area-inset-bottom));
+    width:118px;height:118px;border-radius:50%;border:none;cursor:pointer;
+    background:radial-gradient(circle at 36% 28%,#ff9163,#c0392b 72%);
+    box-shadow:0 8px 0 #6d2115, 0 12px 26px rgba(0,0,0,.5), inset 0 -8px 0 rgba(0,0,0,.22);
+    color:#fff;font-weight:900;font-size:14px;letter-spacing:2.5px;font-family:inherit;
+    transition:transform .06s ease, box-shadow .06s ease;z-index:5}
+  #paddle:active{transform:translateY(6px) scale(.97);box-shadow:0 2px 0 #6d2115,0 4px 12px rgba(0,0,0,.5), inset 0 -8px 0 rgba(0,0,0,.22)}
+  #pump{
+    position:absolute;right:max(22px,env(safe-area-inset-right));bottom:max(26px,env(safe-area-inset-bottom));
+    width:118px;height:118px;border-radius:50%;border:none;cursor:pointer;z-index:5;
+    background:radial-gradient(circle at 36% 28%,#6fe0ff,#1c7fa8 72%);
+    box-shadow:0 8px 0 #0d4560, 0 12px 26px rgba(0,0,0,.5), inset 0 -8px 0 rgba(0,0,0,.22);
+    color:#fff;font-weight:900;font-size:14px;letter-spacing:2.5px;font-family:inherit;
+    transition:transform .06s ease, box-shadow .06s ease}
+  #pump:active{transform:translateY(6px) scale(.97);box-shadow:0 2px 0 #0d4560,0 4px 12px rgba(0,0,0,.5), inset 0 -8px 0 rgba(0,0,0,.22)}
+  #pump.gassed{background:radial-gradient(circle at 36% 28%,#9aa7ad,#4a565c 72%);box-shadow:0 8px 0 #2a3236,0 12px 26px rgba(0,0,0,.5)}
+  .hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);font-size:11px;letter-spacing:2px;
+    opacity:.55;pointer-events:none;text-align:center;text-shadow:0 2px 4px #000}
+
+  /* ---------- overlays ---------- */
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    z-index:20;padding:24px;text-align:center;
+    background:radial-gradient(ellipse at 50% 22%,#12324b 0%,#081420 62%,#04090f 100%)}
+  .overlay::after{content:"";position:absolute;inset:0;pointer-events:none;
+    background:repeating-linear-gradient(0deg,rgba(255,255,255,.022) 0 2px,transparent 2px 4px)}
+  .card{position:relative;z-index:2;max-width:660px;width:100%}
+  h1{font-size:clamp(34px,7vw,58px);margin:0;letter-spacing:7px;font-weight:900;
+    color:var(--sun);text-shadow:0 4px 0 #000,0 0 34px rgba(255,210,63,.35)}
+  h2{font-size:clamp(10px,2.1vw,13px);letter-spacing:4.5px;margin:10px 0 4px;color:#8fd6ff;font-weight:800}
+  .place{font-size:12px;letter-spacing:2.5px;color:#c7d8e6;opacity:.85;margin-bottom:22px}
+  .brief{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 18px;
+    font-size:12.5px;line-height:1.5;color:#d5e4ef;text-align:left;letter-spacing:.6px;margin:0 auto 20px;max-width:540px}
+  .brief b{color:#fff}
+  .brief .k{color:var(--sun);font-weight:800;letter-spacing:1.5px;font-size:11px;text-transform:uppercase}
+  .courses{display:flex;gap:10px;justify-content:center;margin-bottom:22px;flex-wrap:wrap}
+  .courses button{font-family:inherit;cursor:pointer;padding:10px 18px;border-radius:999px;
+    border:2px solid rgba(255,255,255,.25);background:rgba(255,255,255,.05);color:#cfe0ec;
+    font-size:12px;font-weight:800;letter-spacing:2px}
+  .courses button.on{background:var(--sun);color:#1a1a1a;border-color:#fff}
+  #startbtn,#endbtn{font-family:inherit;cursor:pointer;padding:15px 40px;font-size:17px;font-weight:900;letter-spacing:3.5px;
+    background:var(--sun);color:#141414;border:none;border-radius:6px;box-shadow:0 7px 0 #8a6500,0 10px 26px rgba(0,0,0,.5)}
+  #startbtn:active,#endbtn:active{transform:translateY(5px);box-shadow:0 2px 0 #8a6500}
+  #end{display:none}
+  #endstats{color:#d5e4ef;font-size:14px;line-height:1.95;letter-spacing:1.2px;margin:20px 0 26px}
+  #endstats b{color:#8fd6ff;letter-spacing:3px}
+  .credit{position:absolute;bottom:12px;font-size:10px;letter-spacing:1.8px;opacity:.42;z-index:2}
+  @media (max-width:560px){
+    .brief{grid-template-columns:1fr;font-size:12px}
+    #gauge{width:62px;height:62px}#knNeedle{transform-origin:31px 31px}
+    #speedval{font-size:30px}#timebar{width:130px}
+  }
+</style>
+</head>
+<body>
+<div id="c"></div>
+
+<!-- ================= HUD ================= -->
+<div class="hud" id="speedbox">
+  <div id="gauge">
+    <svg viewBox="0 0 78 78">
+      <circle cx="39" cy="39" r="33" fill="rgba(4,18,30,.55)" stroke="rgba(255,255,255,.28)" stroke-width="2"/>
+      <path d="M 11 58 A 33 33 0 1 1 67 58" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="3" stroke-linecap="round"/>
+      <line id="knNeedle" x1="39" y1="39" x2="39" y2="12" stroke="#ffd23f" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="39" cy="39" r="3.4" fill="#ffd23f"/>
+    </svg>
+    <div style="position:absolute;left:0;right:0;bottom:-3px;text-align:center">
+      <span id="speedval">0</span>
+    </div>
+  </div>
+  <div>
+    <div id="speedunit">KNOTS</div>
+    <div id="speedbar"><div id="speedfill"></div></div>
+  </div>
+</div>
+
+<div class="hud" id="info">
+  <div id="dist">0.00 / 4 KM</div>
+  <div id="time" class="v">0:00</div>
+  <div>SCORE <span id="score" class="v">0</span></div>
+  <div id="timebar"><div id="progfill"></div></div>
+</div>
+
+<div class="hud" id="statebar">
+  <div id="ridepct"><div id="ridefill"></div></div>
+  <div id="state" class="bad">PADDLING</div>
+</div>
+<div class="hud" id="combo"></div>
+<div class="hud" id="msg"></div>
+
+<div class="hud" id="cardiobox">
+  <div class="lab">CARDIO</div>
+  <div id="cardiobar"><div id="cardiofill"></div></div>
+</div>
+<div id="toggles">
+  <button class="pill" id="invert" title="Flip the tilt axis">INVERT</button>
+  <button class="pill" id="cam" title="Camera: chase / drone / front">CAM: DRONE</button>
+  <button class="pill" id="level" title="Re-zero the phone tilt">LEVEL</button>
+</div>
+<div class="hud" id="bump">ON A BUMP — FREE SPEED</div>
+
+<div class="hud" id="bumpwrap">
+  <div class="lab"><span>SWELL BEHIND</span><i id="bumpdist">190 m</i></div>
+  <canvas id="bumpgraph" width="448" height="116"></canvas>
+</div>
+
+<button id="paddle">PADDLE</button>
+<button id="pump">PUMP</button>
+<div class="hint">PADDLE = get up (SPACE) &nbsp;·&nbsp; PUMP = hold the foil (P) &nbsp;·&nbsp; TILT / DRAG / ← → = steer &nbsp;·&nbsp; I = invert &nbsp;·&nbsp; V = camera &nbsp;·&nbsp; C = re-level</div>
+
+<!-- ================= START ================= -->
+<div class="overlay" id="start">
+  <div class="card">
+    <h1>FOIL RUSH</h1>
+    <h2>DOWNWIND FOILING</h2>
+    <div class="place">PORS PÉRON → PORS THÉOLEN &nbsp;·&nbsp; PRESQU'ÎLE DE CROZON, FINISTÈRE</div>
+
+    <div class="brief">
+      <div><span class="k">Get up</span><br>Paddle hard <b>just before a crest</b> arrives — that is what lifts the foil. Spamming just burns cardio.</div>
+      <div><span class="k">Rhythm</span><br>A smooth <b>~0.7 s</b> cadence pumps far harder than mashing.</div>
+      <div><span class="k">Bumps</span><br>Drop down a swell face and it <b>throws you forward</b> — free speed and free cardio. Link them for combo.</div>
+      <div><span class="k">Balance</span><br>The foil runs away past <b>~50° of bank</b> and will breach if you stop <b>pumping</b>. It banks on the foil axis, not the deck.</div>
+      <div><span class="k">Cardio</span><br>Every stroke and pump burns it. Gliding a bump tops it back up. Empty means weak strokes.</div>
+      <div><span class="k">Shore</span><br>Rocky coves, pinnacle reefs, granite. Running the beach ends your run.</div>
+      <div><span class="k">Wind</span><br><b>21 kn</b> astern, with gusts and sets. Tune in or get swamped.</div>
+    </div>
+
+    <div class="courses">
+      <button data-course="short" class="on">SPRINT · 4 KM</button>
+      <button data-course="full">FULL COURSE · 16 KM</button>
+    </div>
+
+    <div>
+      <button id="startbtn">START RUN</button>
+    </div>
+    <div class="credit">SWELL 8 COMPONENTS GERSTNER &nbsp;·&nbsp; FOIL 1380 CM² HIGH ASPECT &nbsp;·&nbsp; MAST 80 CM</div>
+  </div>
+</div>
+
+<!-- ================= END ================= -->
+<div class="overlay" id="end">
+  <div class="card">
+    <h1>RUN COMPLETE</h1>
+    <div class="place">CROZON DREAMTIME</div>
+    <div id="endstats"></div>
+    <button id="endbtn">RUN AGAIN</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from './three.module.js';
+import { Game } from './app.js';
+try {
+  new Game(document.getElementById('c'));
+} catch (err) {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#300;color:#f66;font-size:15px;z-index:99;white-space:pre-wrap;padding:24px';
+  d.textContent = 'LOAD ERROR: ' + ((err && err.message) || err);
+  document.body.appendChild(d);
+  console.error(err);
+}
+</script>
+</body>
+</html>
