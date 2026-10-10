@@ -230,29 +230,58 @@ export class Game {
       out.air = ag;
       // ---- FOIL SING -------------------------------------------------------
       // A fast foil sings: vortex shedding off the trailing edge drives a narrow
-      // high tone that climbs with speed. Two slightly inharmonic partials give
-      // it the shimmer; the bandpass makes it whistle rather than buzz.
+      // tone that climbs with speed. Three soft partials give the shimmer; a
+      // low-Q bandpass keeps it a gentle whistle, and a breath of band-passed
+      // noise adds the "air over the foil" texture so it reads hydrodynamic
+      // instead of an electronic hum.
       const o1 = ctx.createOscillator(); o1.type = 'sine'; o1.frequency.value = 520;
       const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = 1050;
-      const o2g = ctx.createGain(); o2g.gain.value = 0.42;
-      const bpf = ctx.createBiquadFilter(); bpf.type = 'bandpass'; bpf.frequency.value = 520; bpf.Q.value = 7.0;
+      const o3 = ctx.createOscillator(); o3.type = 'sine'; o3.frequency.value = 1580;
+      const o2g = ctx.createGain(); o2g.gain.value = 0.34;
+      const o3g = ctx.createGain(); o3g.gain.value = 0.18;
+      const bpf = ctx.createBiquadFilter(); bpf.type = 'bandpass'; bpf.frequency.value = 520; bpf.Q.value = 3.2;
       const fg = ctx.createGain(); fg.gain.value = 0.0;
-      o1.connect(bpf); o2.connect(o2g); o2g.connect(bpf);
+      o1.connect(bpf); o2.connect(o2g); o2g.connect(bpf); o3.connect(o3g); o3g.connect(bpf);
       bpf.connect(fg); fg.connect(out.master);
-      o1.start(); o2.start();
-      out.foilOsc = [o1, o2]; out.foilBP = bpf; out.foilGain = fg;
+      // broadband "air over the foil" layer, band-passed with the main tone
+      const wbuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const wd = wbuf.getChannelData(0);
+      for (let i = 0; i < wd.length; i++) wd[i] = (Math.random() * 2 - 1) * 0.5;
+      const wsrc = ctx.createBufferSource(); wsrc.buffer = wbuf; wsrc.loop = true;
+      const wbp = ctx.createBiquadFilter(); wbp.type = 'bandpass'; wbp.frequency.value = 520; wbp.Q.value = 1.2;
+      const wgain = ctx.createGain(); wgain.gain.value = 0.0;
+      wsrc.connect(wbp); wbp.connect(wgain); wgain.connect(out.master); wsrc.start();
+      o1.start(); o2.start(); o3.start();
+      out.foilOsc = [o1, o2, o3]; out.foilBP = bpf; out.foilGain = fg;
+      out.foilWh = { src: wsrc, bp: wbp, gain: wgain };
       out.foilTune = (kn, load) => {
         if (!out.ready) return;
         const t = Math.max(0, Math.min(1, (kn - 8.5) / 13));
-        const jitter = (Math.random() - 0.5) * 26 * t;          // unsteady shedding
+        const jitter = (Math.random() - 0.5) * 14 * t;          // mild unsteady shedding
         const f = 470 + t * t * 1180 + (load || 0) * 110 + jitter;
         const n = ctx.currentTime;
         out.foilOsc[0].frequency.setTargetAtTime(f, n, 0.07);
         out.foilOsc[1].frequency.setTargetAtTime(f * 2.02, n, 0.07);
+        out.foilOsc[2].frequency.setTargetAtTime(f * 3.05, n, 0.09);
         out.foilBP.frequency.setTargetAtTime(f, n, 0.07);
-        out.foilGain.gain.setTargetAtTime(0.085 * t * t * (0.55 + 0.45 * (load || 0)), n, 0.16);
+        out.foilWh.bp.frequency.setTargetAtTime(f * 0.8, n, 0.08);
+        out.foilGain.gain.setTargetAtTime(0.06 * t * t * (0.6 + 0.4 * (load || 0)), n, 0.14);
+        out.foilWh.gain.gain.setTargetAtTime(0.03 * t * t, n, 0.14);
       };
       out.ready = true;
+    };
+    // ---- MUTE / RESUME: stop or restore the whole bed ----------------------
+    out.mute = (fast = 0.4) => {
+      if (!out.ready) return;
+      const n = ctx.currentTime;
+      out.master.gain.cancelScheduledValues(n);
+      out.master.gain.setTargetAtTime(0.0, n, fast / 3);
+    };
+    out.resume = (fast = 0.5) => {
+      if (!out.ready) return;
+      const n = ctx.currentTime;
+      out.master.gain.cancelScheduledValues(n);
+      out.master.gain.setTargetAtTime(0.75, n, fast / 3);
     };
   // ---- PADDLE STROKE: blade catch, pull, release -----------------------
   out.stroke = (vol = 0.3, power = 1) => {
@@ -275,7 +304,10 @@ export class Game {
     const bp2 = ctx.createBiquadFilter(); bp2.type = 'bandpass';
     bp2.frequency.setValueAtTime(1900, n); bp2.Q.value = 1.1;
     bp2.frequency.exponentialRampToValueAtTime(430, n + 0.24);
-    const g2 = ctx.createGain(); g2.gain.value = vol * 0.85 * power;
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, n);
+    g2.gain.exponentialRampToValueAtTime(vol * 0.85 * power, n + 0.02);
+    g2.gain.exponentialRampToValueAtTime(0.0006, n + 0.24);
     src2.connect(bp2); bp2.connect(g2); g2.connect(out.master); src2.start(n);
   };
   // ---- PUMP: the short snap of unloading the foil ----------------------
@@ -289,13 +321,19 @@ export class Game {
     const bp2 = ctx.createBiquadFilter(); bp2.type = 'bandpass'; bp2.Q.value = 1.6;
     bp2.frequency.setValueAtTime(420, n);
     bp2.frequency.exponentialRampToValueAtTime(1500 + 700*rhythm, n + 0.13);
-    const g2 = ctx.createGain(); g2.gain.value = vol * 0.55 * (0.7 + 0.4*rhythm);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, n);
+    g2.gain.exponentialRampToValueAtTime(vol * 0.55 * (0.7 + 0.4*rhythm), n + 0.02);
+    g2.gain.exponentialRampToValueAtTime(0.0005, n + 0.13);
     src2.connect(bp2); bp2.connect(g2); g2.connect(out.master); src2.start(n);
     // the foil loading up: a low knock
     const o = ctx.createOscillator(); o.type = 'triangle';
     o.frequency.setValueAtTime(120, n); o.frequency.exponentialRampToValueAtTime(58, n + 0.10);
-    const g = ctx.createGain(); g.gain.value = vol * 0.30;
-    o.connect(g); g.connect(out.master); o.start(n); o.stop(n + 0.12);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, n);
+    g.gain.exponentialRampToValueAtTime(vol * 0.30, n + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0006, n + 0.11);
+    o.connect(g); g.connect(out.master); o.start(n); o.stop(n + 0.13);
   };
   // ---- per-frame bed: wash + wind + foil sing --------------------------
   out.update = (kn, height, inWater, load) => {
@@ -308,30 +346,42 @@ export class Game {
   };
     out.tone = (f, dur, type = 'sine', vol = 0.12) => {
       if (!out.ready) return;
+      const n = ctx.currentTime;
       const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
-      const g = ctx.createGain(); g.gain.value = vol;
-      o.connect(g); g.connect(out.master); const n = ctx.currentTime;
-      o.start(n); g.gain.exponentialRampToValueAtTime(0.0008, n + dur); o.stop(n + dur + 0.02);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, n);
+      g.gain.exponentialRampToValueAtTime(vol, n + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0008, n + dur);
+      o.connect(g); g.connect(out.master);
+      o.start(n); o.stop(n + dur + 0.03);
     };
     out.splash = (vol = 0.25) => {
       if (!out.ready) return;
+      const n = ctx.currentTime;
       const b = ctx.createBuffer(1, ctx.sampleRate * 0.22, ctx.sampleRate);
       const dd = b.getChannelData(0);
       for (let i = 0; i < dd.length; i++) dd[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / dd.length, 1.6);
       const s = ctx.createBufferSource(); s.buffer = b;
       const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 700;
-      const g = ctx.createGain(); g.gain.value = vol;
-      s.connect(hp); hp.connect(g); g.connect(out.master); s.start();
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, n);
+      g.gain.exponentialRampToValueAtTime(vol, n + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0006, n + 0.20);
+      s.connect(hp); hp.connect(g); g.connect(out.master); s.start(n);
     };
     out.crash = () => {
       if (!out.ready) return;
+      const n = ctx.currentTime;
       const b = ctx.createBuffer(1, ctx.sampleRate * 0.6, ctx.sampleRate);
       const dd = b.getChannelData(0);
       for (let i = 0; i < dd.length; i++) dd[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / dd.length, 1.2);
       const s = ctx.createBufferSource(); s.buffer = b;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
-      const g = ctx.createGain(); g.gain.value = 0.45;
-      s.connect(lp); lp.connect(g); g.connect(out.master); s.start();
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, n);
+      g.gain.exponentialRampToValueAtTime(0.45, n + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, n + 0.55);
+      s.connect(lp); lp.connect(g); g.connect(out.master); s.start(n);
     };
     return out;
   }
@@ -440,6 +490,7 @@ export class Game {
     document.getElementById('start').style.display = 'none';
     this.audio.init();
     if (this.audio.ctx && this.audio.ctx.state === 'suspended') this.audio.ctx.resume();
+    this.audio.resume(0.4);
     this.running = true; this.finished = false; this.raceStart = performance.now();
     this.snapCamera();
     this.audio.tone(880, 0.25, 'triangle', 0.15);
@@ -472,6 +523,8 @@ export class Game {
     for (const a of this.ai) { a.z = -140 - Math.random() * 200; a.wipe = 0; }
     this.snapCamera();
     if (!fromEnd) this.running = false; else { this.running = true; this.snapCamera(); }
+    // keep the bed silent between runs (no-op until the context is initialised)
+    this.audio.mute(0.3);
   }
   flash(text, dur = 1.5) { this.msg = text; this.msgT = dur; }
 
@@ -989,6 +1042,8 @@ export class Game {
     const t = this.time;
     const timeBonus = Math.max(0, Math.round((this.finishZ / 6.5 - t) * 30));
     this.score += timeBonus + Math.round(this.stats.maxKnots * 10);
+    // silence the bed (foil sing + wash + wind) so it does not carry past the line
+    this.audio.mute(0.6);
     const el = document.getElementById('end');
     el.style.display = 'flex';
     const avg = (this.finishZ / Math.max(t, 1)) * KNOT;
@@ -1082,10 +1137,6 @@ export class Game {
     if (this.audio.ready && this.audio.update) {
       const load = Math.min(1, Math.abs(this.pitchBal) * 2.2 + (this.bump > 0.5 ? 0.5 : 0));
       this.audio.update(this.vel.length() * 1.94384, this.height, this.inWater, load);
-    }
-    if (this.audio.ready) {
-      this.audio.wash.gain.value += ((0.03 + Math.min(0.22, speed * 0.016)) - this.audio.wash.gain.value) * 0.1;
-      this.audio.air.gain.value += ((0.01 + Math.min(0.10, speed * 0.008)) - this.audio.air.gain.value) * 0.1;
     }
 
     // ---- HUD ----
