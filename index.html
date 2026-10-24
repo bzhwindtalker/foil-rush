@@ -56,7 +56,8 @@
   @keyframes pulse{50%{opacity:.55}}
 
   /* toggles */
-  #toggles{position:absolute;top:max(14px,env(safe-area-inset-top));left:200px;display:flex;gap:7px;pointer-events:auto}
+  #toggles{position:absolute;top:max(14px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));
+    left:auto;display:flex;gap:7px;pointer-events:auto}
   .pill{font-family:inherit;font-size:10px;font-weight:800;letter-spacing:1.6px;padding:7px 11px;border-radius:999px;
     border:1.5px solid rgba(255,255,255,.3);background:rgba(6,20,32,.6);color:#cfe0ec;cursor:pointer}
   .pill.on{background:#ffd23f;color:#161616;border-color:#fff}
@@ -95,12 +96,12 @@
     opacity:.55;pointer-events:none;text-align:center;text-shadow:0 2px 4px #000}
 
   /* ---------- overlays ---------- */
-  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    z-index:20;padding:24px;text-align:center;
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
+    overflow-y:auto;overscroll-behavior:contain;z-index:20;padding:24px;text-align:center;
     background:radial-gradient(ellipse at 50% 22%,#12324b 0%,#081420 62%,#04090f 100%)}
   .overlay::after{content:"";position:absolute;inset:0;pointer-events:none;
     background:repeating-linear-gradient(0deg,rgba(255,255,255,.022) 0 2px,transparent 2px 4px)}
-  .card{position:relative;z-index:2;max-width:660px;width:100%}
+  .card{position:relative;z-index:2;max-width:660px;width:100%;margin:auto 0}
   h1{font-size:clamp(34px,7vw,58px);margin:0;letter-spacing:7px;font-weight:900;
     color:var(--sun);text-shadow:0 4px 0 #000,0 0 34px rgba(255,210,63,.35)}
   h2{font-size:clamp(10px,2.1vw,13px);letter-spacing:4.5px;margin:10px 0 4px;color:#8fd6ff;font-weight:800}
@@ -125,6 +126,27 @@
     .brief{grid-template-columns:1fr;font-size:12px}
     #gauge{width:62px;height:62px}#knNeedle{transform-origin:31px 31px}
     #speedval{font-size:30px}#timebar{width:130px}
+    #speedbox{gap:8px}
+    #speedbar{width:92px}
+    #info{right:12px;font-size:11px;letter-spacing:1px}
+    #info .v{font-size:16px}
+    #timebar{width:118px;height:5px;margin-top:6px}
+    #toggles{top:max(88px,calc(env(safe-area-inset-top) + 76px));right:max(10px,env(safe-area-inset-right));
+      flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:calc(100% - 24px)}
+    .pill{font-size:9px;letter-spacing:1.2px;padding:6px 9px}
+    #statebar{left:auto;right:max(10px,env(safe-area-inset-right))}
+    #ridepct{height:104px}
+    #msg{white-space:normal;max-width:calc(100% - 32px);font-size:16px;letter-spacing:2px}
+    .hint{max-width:calc(100% - 20px);font-size:9.5px;letter-spacing:1.2px;line-height:1.5;bottom:8px}
+  }
+  @media (max-height:760px){
+    h1{font-size:clamp(24px,7.4vw,38px);letter-spacing:4px}
+    h2{margin:6px 0 2px;letter-spacing:3px}
+    .place{margin-bottom:12px;font-size:11px}
+    .brief{gap:6px 14px;font-size:11.5px;margin-bottom:12px;max-height:38vh;overflow-y:auto;padding-right:6px}
+    .courses{margin-bottom:12px}
+    .courses button{padding:8px 14px;font-size:11px}
+    #startbtn,#endbtn{padding:12px 30px;font-size:15px}
   }
 </style>
 </head>
