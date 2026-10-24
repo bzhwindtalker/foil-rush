@@ -1,46 +1,29 @@
-// minimap.js — the course on the surveyed coastline: goulet, rade, Moulin Blanc.
+// minimap.js — local chart around the rider, on the surveyed coastline.
 //
-// Vertical strip map, start at the bottom, finish at the top, one scale for both
-// axes so the shapes are true. Water and land are two solid colours, not two
-// strokes: land is filled from the surveyed shore inland, so the channel reads
-// at a glance on a 60 px wide phone widget.
-import { COAST, COAST_SIDE, TRACK, LANDMARKS, MASK, FINISH_Z, BRIDGE, BEACH, PIERS } from './geo.js';
+// A 21 km course drawn in a 60 px widget is 150 m per pixel: the Goulet closes
+// to two pixels and the map reads as noise. So the widget is a LOCAL window,
+// 2.6 km x 5.1 km around the rider (about 43 m per pixel), with the course
+// dashed through it, the landmarks marked, and a progress bar at the bottom.
+// Land comes from the baked mask, so it is one solid colour and never drifts
+// from where the physics says the shore is.
+import { COAST, TRACK, LANDMARKS, MASK, FINISH_Z, BRIDGE, BEACH, PIERS } from './geo.js';
 
-const PAD = 6;
-const COL = {
-  water: '#0a2a3d',
-  land: '#6f8f63',
-  coast: '#dff2f8',
-  harbour: '#cfd8c8',
-  route: '#ffd23f',
-  rider: '#7ef0b0',
-  sand: '#e6d3a6',
-};
+const WIN_W = 2600;          // metres across the widget
+const PAD = 2;
 
 export function makeMinimap(canvas) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cw = parseFloat(getComputedStyle(canvas).width) || 70;
-  const ch = parseFloat(getComputedStyle(canvas).height) || 150;
+  const ch = parseFloat(getComputedStyle(canvas).height) || 132;
   canvas.width = Math.round(cw * dpr);
   canvas.height = Math.round(ch * dpr);
   const g = canvas.getContext('2d');
   g.scale(dpr, dpr);
 
-  // one scale for x and z: the course is 21 km, the map is ~130 px tall
-  const s = (ch - PAD * 2) / FINISH_Z;
-  let minX = Infinity, maxX = -Infinity;
-  for (const line of COAST) {
-    for (let i = 0; i < line.length; i += 2) {
-      if (line[i] < minX) minX = line[i];
-      if (line[i] > maxX) maxX = line[i];
-    }
-  }
-  const cx = (minX + maxX) / 2;
-  const X = (x) => cw / 2 + (x - cx) * s;
-  const Y = (z) => ch - PAD - z * s;
+  const WIN_H = WIN_W * (ch - PAD * 2) / (cw - PAD * 2);
+  const scale = (cw - PAD * 2) / WIN_W;      // px per metre
 
-  // ---- land: a baked raster mask (192 x 384) from the same land test the
-  // physics uses. Solid colour, so water and land never look alike.
+  // land raster, ready to blit
   const landCanvas = (() => {
     if (!MASK) return null;
     const bin = atob(MASK.bits);
@@ -48,112 +31,105 @@ export function makeMinimap(canvas) {
     c.width = MASK.w; c.height = MASK.h;
     const cg = c.getContext('2d');
     const img = cg.createImageData(MASK.w, MASK.h);
-    const rgb = [0x6f, 0x8f, 0x63];
     for (let j = 0; j < MASK.h; j++) {
+      const src = MASK.h - 1 - j;            // mask row 0 is the START (low z)
       for (let i = 0; i < MASK.w; i++) {
-        const k = j * MASK.w + i;
+        const k = src * MASK.w + i;
         const on = (bin.charCodeAt(k >> 3) >> (7 - (k & 7))) & 1;
-        const o = k * 4;
-        img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
+        const o = (j * MASK.w + i) * 4;
+        img.data[o] = 0x6f; img.data[o + 1] = 0x8f; img.data[o + 2] = 0x63;
         img.data[o + 3] = on ? 255 : 0;
       }
     }
     cg.putImageData(img, 0, 0);
     return c;
   })();
-  const maskDest = MASK ? [
-    X(MASK.x0), Y(MASK.z0 + MASK.h * MASK.dz),
-    (MASK.w * MASK.dx) * s, (MASK.h * MASK.dz) * s,
-  ] : null;
-
-  const coastPaths = COAST.map((l) => {
-    const p = new Path2D();
-    for (let i = 0; i < l.length; i += 2) {
-      if (i === 0) p.moveTo(X(l[i]), Y(l[i + 1]));
-      else p.lineTo(X(l[i]), Y(l[i + 1]));
-    }
-    return p;
-  });
-
-  const course = new Path2D();
-  for (let i = 0; i < TRACK.length; i++) {
-    const [x, z] = TRACK[i];
-    if (i === 0) course.moveTo(X(x), Y(z));
-    else course.lineTo(X(x), Y(z));
-  }
-  const pierPaths = PIERS.filter((l) => l.length >= 4).map((l) => {
-    const p = new Path2D();
-    for (let i = 0; i < l.length; i += 2) {
-      if (i === 0) p.moveTo(X(l[i]), Y(l[i + 1]));
-      else p.lineTo(X(l[i]), Y(l[i + 1]));
-    }
-    return p;
-  });
-  const bridge = BRIDGE.length >= 4 ? [X(BRIDGE[0]), Y(BRIDGE[1]), X(BRIDGE[2]), Y(BRIDGE[3])] : null;
-  let beach = null;
-  if (BEACH.length >= 4) {
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let i = 0; i < BEACH.length; i += 2) {
-      x0 = Math.min(x0, BEACH[i]); x1 = Math.max(x1, BEACH[i]);
-      z0 = Math.min(z0, BEACH[i + 1]); z1 = Math.max(z1, BEACH[i + 1]);
-    }
-    beach = [X((x0 + x1) / 2), Y((z0 + z1) / 2)];
-  }
 
   let lastX = 1e9, lastZ = 1e9, lastT = -9;
 
   return {
     draw(x, z, heading, t, course_end) {
-      if (Math.abs(x - lastX) < 3 && Math.abs(z - lastZ) < 3 && t - lastT < 0.3) return;
+      if (Math.abs(x - lastX) < 2 && Math.abs(z - lastZ) < 2 && t - lastT < 0.25) return;
       lastX = x; lastZ = z; lastT = t;
 
-      // ---- water
-      g.fillStyle = COL.water;
+      const x0 = x - WIN_W / 2, z0 = z - WIN_H / 2;
+      const X = (wx) => PAD + (wx - x0) * scale;
+      const Y = (wz) => ch - PAD - (wz - z0) * scale;
+
+      g.fillStyle = '#0a2a3d';
       g.fillRect(0, 0, cw, ch);
 
-      // ---- land
+      // ---- land from the mask, one blit
       if (landCanvas) {
+        const sx = (x0 - MASK.x0) / MASK.dx;
+        const sy = (MASK.z0 + MASK.h * MASK.dz - (z0 + WIN_H)) / MASK.dz;
+        const sw = WIN_W / MASK.dx, sh = WIN_H / MASK.dz;
         g.imageSmoothingEnabled = true;
-        g.drawImage(landCanvas, maskDest[0], maskDest[1], maskDest[2], maskDest[3]);
+        g.drawImage(landCanvas, sx, sy, sw, sh, PAD, PAD, cw - PAD * 2, ch - PAD * 2);
       }
 
-      // ---- shoreline: a dark edge under a bright line, so the boundary
-      // reads against both the green and the blue
-      g.lineWidth = 2.2;
-      g.strokeStyle = 'rgba(2,14,22,0.45)';
-      for (const p of coastPaths) g.stroke(p);
-      g.lineWidth = 1;
-      g.strokeStyle = COL.coast;
-      for (const p of coastPaths) g.stroke(p);
+      // ---- surveyed shoreline, crisp at any scale
+      for (const line of COAST) {
+        let pen = false;
+        g.beginPath();
+        for (let i = 0; i < line.length; i += 2) {
+          const px = X(line[i]), py = Y(line[i + 1]);
+          if (px < -40 || px > cw + 40 || py < -40 || py > ch + 40) { pen = false; continue; }
+          if (!pen) { g.moveTo(px, py); pen = true; } else g.lineTo(px, py);
+        }
+        g.lineWidth = 1;
+        g.strokeStyle = 'rgba(223,242,248,0.9)';
+        g.stroke();
+      }
 
-      // ---- harbour furniture
-      g.lineWidth = 0.9;
-      g.strokeStyle = COL.harbour;
-      for (const p of pierPaths) g.stroke(p);
+      // ---- harbour arms
+      g.lineWidth = 0.8;
+      g.strokeStyle = 'rgba(207,216,200,0.75)';
+      for (const l of PIERS) {
+        if (l.length < 4) continue;
+        g.beginPath();
+        for (let i = 0; i < l.length; i += 2) {
+          const px = X(l[i]), py = Y(l[i + 1]);
+          if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+        }
+        g.stroke();
+      }
 
       // ---- the course
-      g.lineWidth = 1.5;
-      g.setLineDash([3, 2.6]);
-      g.strokeStyle = COL.route;
-      g.stroke(course);
+      g.beginPath();
+      let pen2 = false;
+      for (let i = 0; i < TRACK.length; i++) {
+        const px = X(TRACK[i][0]), py = Y(TRACK[i][1]);
+        if (px < -20 || px > cw + 20 || py < -20 || py > ch + 20) { pen2 = false; continue; }
+        if (!pen2) { g.moveTo(px, py); pen2 = true; } else g.lineTo(px, py);
+      }
+      g.setLineDash([3, 2.5]);
+      g.lineWidth = 1.4;
+      g.strokeStyle = '#ffd23f';
+      g.stroke();
       g.setLineDash([]);
 
+      // finish bar
       const fz = course_end || FINISH_Z;
-      const fx = X(TRACK[TRACK.length - 1][0]);
-      g.strokeStyle = COL.route;
-      g.lineWidth = 2;
-      g.beginPath();
-      g.moveTo(fx - 7, Y(fz)); g.lineTo(fx + 7, Y(fz));
-      g.stroke();
-
-      if (beach) {
-        g.fillStyle = COL.sand;
-        g.beginPath(); g.arc(beach[0], beach[1], 2.6, 0, 6.283); g.fill();
-      }
-      if (bridge) {
-        g.strokeStyle = '#ffffff';
+      const fpy = Y(fz);
+      if (fpy > -4 && fpy < ch + 4) {
+        g.strokeStyle = '#ffd23f';
         g.lineWidth = 2;
-        g.beginPath(); g.moveTo(bridge[0], bridge[1]); g.lineTo(bridge[2], bridge[3]); g.stroke();
+        g.beginPath(); g.moveTo(PAD, fpy); g.lineTo(cw - PAD, fpy); g.stroke();
+      }
+
+      // ---- landmarks inside the window
+      if (BEACH.length >= 4) {
+        let bx = 0, bz = 0;
+        for (let i = 0; i < BEACH.length; i += 2) { bx += BEACH[i]; bz += BEACH[i + 1]; }
+        bx /= BEACH.length / 2; bz /= BEACH.length / 2;
+        g.fillStyle = '#e6d3a6';
+        g.beginPath(); g.arc(X(bx), Y(bz), 2.2, 0, 6.283); g.fill();
+      }
+      if (BRIDGE.length >= 4) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(X(BRIDGE[0]), Y(BRIDGE[1])); g.lineTo(X(BRIDGE[2]), Y(BRIDGE[3])); g.stroke();
       }
       for (const m of LANDMARKS) {
         if (m.name.indexOf('MINOU') < 0) continue;
@@ -163,29 +139,24 @@ export function makeMinimap(canvas) {
         g.beginPath(); g.arc(X(m.x), Y(m.z), 1.1, 0, 6.283); g.fill();
       }
 
-      // ---- rider
-      const px = X(x), py = Y(z);
+      // ---- rider in the middle
       g.save();
-      g.translate(px, py);
+      g.translate(cw / 2, ch / 2);
       g.rotate(-heading);
-      g.fillStyle = COL.rider;
-      g.strokeStyle = 'rgba(4,20,30,0.85)';
+      g.fillStyle = '#7ef0b0';
+      g.strokeStyle = 'rgba(4,20,30,0.9)';
       g.lineWidth = 0.8;
       g.beginPath();
-      g.moveTo(0, -5.4); g.lineTo(3.8, 4.4); g.lineTo(0, 2.2); g.lineTo(-3.8, 4.4);
+      g.moveTo(0, -5.6); g.lineTo(4, 4.6); g.lineTo(0, 2.2); g.lineTo(-4, 4.6);
       g.closePath(); g.fill(); g.stroke();
       g.restore();
 
-      // ---- scale bar: 2 km
-      const bar = 2000 * s;
-      g.strokeStyle = 'rgba(255,255,255,0.6)';
-      g.lineWidth = 1;
-      g.beginPath();
-      g.moveTo(PAD, ch - 4); g.lineTo(PAD + bar, ch - 4);
-      g.stroke();
-      g.fillStyle = 'rgba(255,255,255,0.6)';
-      g.font = '7px system-ui,sans-serif';
-      g.fillText('2 km', PAD + bar + 3, ch - 2);
+      // ---- course progress along the bottom edge
+      const prog = Math.max(0, Math.min(1, z / (fz || 1)));
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      g.fillRect(PAD, ch - 5, cw - PAD * 2, 3);
+      g.fillStyle = '#ffd23f';
+      g.fillRect(PAD, ch - 5, (cw - PAD * 2) * prog, 3);
     },
   };
 }

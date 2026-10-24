@@ -236,7 +236,10 @@ for j in range(MH):
     for i in range(MW):
         x = MX0 + (i + 0.5) * (MX1 - MX0) / MW
         d, inland, nx, nz = shore(x, z)
-        v = 1 if inland else 0
+        # near the waterline the surveyed side is sharper; further out the DEM
+        # is the only honest answer (a point 2 km inland is not "far from a
+        # coast, therefore water")
+        v = 1 if (inland if d < 250 else elev(x, z) > 0.5) else 0
         land_cells += v
         acc = (acc << 1) | v
         nbit += 1
