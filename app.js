@@ -456,9 +456,12 @@ export class Game {
       this.imuSeen = performance.now();
       this.imu = true;
       if (this.imuZero === null) this.imuZero = tilt;
-      const raw = tilt - this.imuZero;
+      // gamma/beta are DEGREES, the dead zone and the lock angle are RADIANS.
+      // Mixing them made 0.68 deg a full-lock turn: every tap of tilt was a
+      // bang-bang input. Convert once, here.
+      const raw = (tilt - this.imuZero) * Math.PI / 180;
       this.imuLP = (this.imuLP === null) ? raw : this.imuLP + (raw - this.imuLP) * 0.30;
-      const dead = 0.08, maxTilt = 0.68;
+      const dead = 0.08, maxTilt = 0.68;             // 4.6 deg dead, 39 deg lock
       let v = 0;
       if (this.imuLP > dead) v = (this.imuLP - dead) / (maxTilt - dead);
       else if (this.imuLP < -dead) v = (this.imuLP + dead) / (maxTilt - dead);
