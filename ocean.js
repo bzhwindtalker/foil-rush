@@ -10,11 +10,34 @@
 //   * shore wash / breaking foam band and a shallow turquoise shelf
 //   * board wake ribbon
 import * as THREE from './three.module.js';
+import { coastDist, FINISH_Z } from './coast.js';
+
+// ---- signed distance to the surveyed shore, baked once into a small texture
+const COAST_BOX = [-2800, -800, 5600, FINISH_Z + 2200];   // x0, z0, width, height
+function makeCoastTexture() {
+  const NX = 320, NZ = 160;
+  const data = new Uint8Array(NX * NZ * 4);
+  for (let j = 0; j < NZ; j++) {
+    for (let i = 0; i < NX; i++) {
+      const x = COAST_BOX[0] + (i + 0.5) / NX * COAST_BOX[2];
+      const z = COAST_BOX[1] + (j + 0.5) / NZ * COAST_BOX[3];
+      const d = coastDist(x, z);
+      const v = Math.round(Math.max(0, Math.min(1, (d + 450) / 900)) * 255);
+      const o = (j * NX + i) * 4;
+      data[o] = v; data[o + 1] = v; data[o + 2] = v; data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, NX, NZ, THREE.RGBAFormat);
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
 import { glslWaveUniforms, glslWaveGen, packWaves } from './waves.js';
 import { SUN_DIR } from './sky.js';
 
 const SIZE = 2400;
-const SEG = 440;        // ~5.5 m cells: crisp enough for crest silhouettes up close
+const SEG = 340;        // ~7.1 m cells: 45% fewer triangles, still crisp up close
 
 const VERT = `
 ${glslWaveUniforms()}
@@ -49,7 +72,8 @@ precision highp float;
 uniform float uTime;
 uniform vec3  uSun;
 uniform vec3  uDeep, uShallow, uFoam;
-uniform float uShoreX;
+uniform sampler2D uCoast;      // R = signed distance to the surveyed shore (-450..+450 m)
+uniform vec4  uCoastBox;      // x0, z0, width, height in world units
 uniform vec3  uCamPos;
 uniform float uWakeAmt;
 uniform vec2  uWake[10];
@@ -121,8 +145,11 @@ void main(){
   float fres = clamp(0.018 + 0.982 * pow(1.0 - ndv, 5.0), 0.0, 1.0);
 
   // --- water body: strong crest/trough contrast, lit by slope ---
-  float shoreD = vWorld.x - uShoreX;
-  float shallow = 1.0 - smoothstep(0.0, 60.0, max(shoreD, 0.0));
+  vec2 cuv = vec2((vWorld.x - uCoastBox.x) / uCoastBox.z, (vWorld.z - uCoastBox.y) / uCoastBox.w);
+  float inBox = step(0.0, cuv.x) * step(cuv.x, 1.0) * step(0.0, cuv.y) * step(cuv.y, 1.0);
+  float cd = (texture2D(uCoast, clamp(cuv, 0.0, 1.0)).r * 900.0 - 450.0) * inBox;  // + inland
+  float shoreD = -cd;                                           // >0 at sea
+  float shallow = 1.0 - smoothstep(0.0, 70.0, max(shoreD, 0.0));
   vec3 body = mix(uDeep, uShallow, shallow);
   float hFac = clamp(vWorld.y / 3.4 * 0.5 + 0.5, 0.0, 1.0);   // 0 trough .. 1 crest
   body *= 0.70 + 0.78 * hFac;
@@ -224,7 +251,8 @@ export function makeOcean(scene) {
       uDeep:  { value: new THREE.Color(0x11485e) },
       uShallow:{ value: new THREE.Color(0x36b4a6) },
       uFoam:  { value: new THREE.Color(0xf0f7f9) },
-      uShoreX:{ value: -170.0 },
+      uCoast: { value: makeCoastTexture() },
+      uCoastBox: { value: new THREE.Vector4(...COAST_BOX) },
       uWakeAmt:{ value: 0.0 },
       uWake:  { value: wakePos },
       uWakeT: { value: wakeT },
@@ -238,7 +266,7 @@ export function makeOcean(scene) {
   const cell = SIZE / SEG;
   return {
     mesh, mat,
-    update(t, camPos, camFwd, shoreX, wake, amp = 1) {
+    update(t, camPos, camFwd, _shoreX, wake, amp = 1) {
       mat.uniforms.uTime.value = t;
       mat.uniforms.uAmp.value = amp;
       const ox = Math.round(camPos.x / cell) * cell;
@@ -246,7 +274,7 @@ export function makeOcean(scene) {
       mat.uniforms.uOrigin.value.set(ox, oz);
       mesh.position.set(ox, 0, oz);
       mat.uniforms.uCamPos.value.copy(camPos);
-      mat.uniforms.uShoreX.value = shoreX;
+      // shore shading comes from uCoast now, no per-frame scalar
       if (wake && wake.length) {
         for (let i = 0; i < 10; i++) {
           const w = wake[i];

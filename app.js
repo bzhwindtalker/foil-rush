@@ -9,7 +9,8 @@ import * as THREE from './three.module.js';
 import { sampleWaves, setScale } from './waves.js';
 import { makeSky, SUN_DIR } from './sky.js';
 import { makeOcean } from './ocean.js';
-import { makeCoast, shoreX, terrainH, FINISH_Z } from './coast.js';
+import { makeCoast, terrainH, coastQuery, coastDist, trackX, FINISH_Z, COURSE_LENGTH, TRACK, LANDMARKS } from './coast.js';
+import { makeMinimap } from './minimap.js';
 import { makeRider } from './rider.js';
 
 const KNOT = 1.94384, G = 9.81;
@@ -44,7 +45,7 @@ const ROLL_GAIN = 1.0, ROLL_RUNAWAY = 5.0;
 const ROLL_INSTAB = 1.0, ROLL_RESTORE = 1.9, ROLL_CUBIC = 1.0;
 const PITCH_INSTAB = 0.75, PITCH_DAMP = 1.25, PUMP_PITCH = 3.4;
 const PITCH_RESTORE = 1.80, PITCH_CUBIC = 3.50;
-const COURSE = { short: 4000, full: FINISH_Z };
+const COURSE = { short: 9000, full: FINISH_Z };
 
 export class Game {
   constructor(container) {
@@ -81,6 +82,7 @@ export class Game {
 
     this.ocean = makeOcean(this.scene);
     this.coast = makeCoast(this.scene);
+    this.minimap = makeMinimap(document.getElementById('minimap'));
     this.rider = makeRider(this.scene);
     this.buildSpray();
     this.buildAI();
@@ -88,7 +90,7 @@ export class Game {
     // ---- state ----
     this.t = 0; this.time = 0;
     this.running = false; this.finished = false;
-    this.pos = new THREE.Vector3(shoreX(0) + 84, 0, 6);
+    this.pos = new THREE.Vector3(trackX(6), 0, 6);
     this.vel = new THREE.Vector3(0, 0, 0);
     this.heading = 0; this.roll = 0; this.pitch = 0;
     this.height = 0; this.inWater = true;
@@ -198,7 +200,7 @@ export class Game {
       r.root.traverse(o => { if (o.material === undefined) return; });
       this.ai.push({
         r, name: names[i], col: cols[i],
-        z: -140 - i * 90, x: shoreX(-140) + 40 + i * 22,
+        z: 60 + i * 55, x: trackX(60 + i * 55) + (i - 2) * 26,
         v: 4.2 + Math.random() * 1.5, side: (Math.random() - 0.5) * 90,
         ph: Math.random() * 6.28, wipe: 0,
       });
@@ -527,7 +529,7 @@ export class Game {
   }
   reset(fromEnd) {
     if (fromEnd) document.getElementById('end').style.display = 'none';
-    this.pos.set(shoreX(0) + 84, 0, 6);
+    this.pos.set(trackX(6), 0, 6);
     this.vel.set(0, 0, 2.2);
     this.heading = 0; this.roll = 0; this.pitch = 0;
     this.height = 0; this.inWater = true;
@@ -582,17 +584,17 @@ export class Game {
     }
     if (this.camMode === 1) {
       // DRONE: 3/4 rear, elevated — you can read the swell faces and what is next
-      const off = 0.62;                                  // ~35 deg
+      const off = 0.55;                                  // ~31 deg
       const a = this.heading + Math.PI + off;
-      const d = 11.4 + Math.min(2.8, speed * 0.20);
-      const h = 6.2 + Math.min(2.2, speed * 0.13);
+      const d = 7.6 + Math.min(2.2, speed * 0.16);
+      const h = 3.9 + Math.min(1.8, speed * 0.10);
       return {
         pos: new THREE.Vector3(this.pos.x + Math.sin(a) * d, y0 + h, this.pos.z + Math.cos(a) * d),
         look: new THREE.Vector3(this.pos.x + fwd.x * 6.5, y0 - 0.35, this.pos.z + fwd.z * 6.5),
       };
     }
-    const d = 8.2 + Math.min(3.6, speed * 0.24);
-    const h = 4.1 + Math.min(2.6, speed * 0.15);
+    const d = 6.0 + Math.min(2.8, speed * 0.20);
+    const h = 2.9 + Math.min(1.8, speed * 0.12);
     return {
       pos: new THREE.Vector3(this.pos.x - fwd.x * d, y0 + h, this.pos.z - fwd.z * d),
       look: new THREE.Vector3(this.pos.x + fwd.x * 13, y0 - 0.5, this.pos.z + fwd.z * 13),
@@ -1069,14 +1071,13 @@ export class Game {
   checkHazards() {
     const v = this.vel.length();
     // shoreline: grounded if you run the board onto the beach
-    const sx = shoreX(this.pos.z);
-    if (this.pos.x < sx + 3) {
-      const h = terrainH(this.pos.x, this.pos.z);
-      if (h > -0.35) {
-        this.pos.x = sx + 3.4;
-        this.vel.x = Math.abs(this.vel.x) * 0.25 + 1.4; this.vel.z *= 0.80;
-        if (v > 5) { this.wipeOut('shore'); this.flash('RAN AGROUND ON THE ROCKS', 1.5); }
-      }
+    const q = coastQuery(this.pos.x, this.pos.z);
+    if (q.land && q.d < 4.5) {
+      // push back out to sea along the surveyed shore normal
+      this.pos.x = q.px - q.nx * 5.0;
+      this.pos.z = q.pz - q.nz * 5.0;
+      this.vel.x *= 0.25; this.vel.z *= 0.80;
+      if (v > 5) { this.wipeOut('shore'); this.flash('RAN AGROUND ON THE ROCKS', 1.5); }
     }
     // anti-stall safety net: never let the rider sit dead in the water
     if (v < 0.4 && this.running) {
@@ -1186,8 +1187,9 @@ export class Game {
       if (a.wipe > 0) { a.wipe -= dt; a.v = Math.max(2, a.v - dt * 3); }
       a.z += a.v * dt;
       a.side += Math.sin(this.t * 0.4 + a.ph) * dt * 1.6;
-      const sx = shoreX(a.z);
-      a.x += ((sx + 42 + a.side) - a.x) * (1 - Math.exp(-0.8 * dt));
+      a.x += ((trackX(a.z) + a.side) - a.x) * (1 - Math.exp(-0.8 * dt));
+      const aq = coastQuery(a.x, a.z);
+      if (aq.land && aq.d < 26) a.x -= aq.nx * (26 - aq.d);
       const aw = sampleWaves(a.x, a.z, this.t, amp);
       const h = 0.55 + Math.sin(this.t * 1.1 + a.ph) * 0.12;
       a.r.rig.position.set(a.x, aw.y + h, a.z);
@@ -1199,7 +1201,7 @@ export class Game {
 
     // ---- world updates ----
     this.sky.update(this.t, dt, this.cam.position, this.cam.getWorldDirection(new THREE.Vector3()));
-    this.ocean.update(this.t, this.cam.position, null, shoreX(this.pos.z), this.wake);
+    this.ocean.update(this.t, this.cam.position, null, 0, this.wake);
     this.ocean.mat.uniforms.uAmp.value = amp;
     this.coast.update(this.t, this.pos.z, dt);
 
@@ -1230,7 +1232,7 @@ export class Game {
     const kn = speed * KNOT;
     document.getElementById('speedval').textContent = kn.toFixed(0);
     document.getElementById('speedfill').style.width = Math.min(100, kn / 22 * 100) + '%';
-    document.getElementById('knNeedle').style.transform = `rotate(${-120 + Math.min(1, kn / 22) * 240}deg)`;
+    this.minimap.draw(this.pos.x, this.pos.z, this.heading, this.t, this.finishZ);
     const dist = Math.min(this.pos.z, this.finishZ);
     document.getElementById('dist').textContent = (dist / 1000).toFixed(2) + ' / ' + (this.finishZ / 1000).toFixed(0) + ' KM';
     document.getElementById('progfill').style.width = (dist / this.finishZ * 100) + '%';

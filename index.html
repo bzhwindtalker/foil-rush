@@ -17,10 +17,11 @@
 
   /* ---------- HUD ---------- */
   .hud{position:absolute;pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.65);z-index:4}
-  #speedbox{top:max(14px,env(safe-area-inset-top));left:16px;display:flex;align-items:center;gap:12px}
-  #gauge{width:78px;height:78px;position:relative;flex:0 0 auto}
-  #gauge svg{position:absolute;inset:0;overflow:visible}
-  #knNeedle{transform-origin:39px 39px;transition:transform .09s linear}
+  #speedbox{top:max(14px,env(safe-area-inset-top));left:16px;display:flex;align-items:flex-start;gap:10px}
+  #minimap{width:74px;height:132px;flex:0 0 auto;border-radius:8px;
+    border:1px solid rgba(255,255,255,.30);background:rgba(4,18,30,.55);
+    box-shadow:0 4px 14px rgba(0,0,0,.35)}
+  #speedread{display:flex;flex-direction:column;justify-content:flex-end;padding-top:2px}
   #speedval{font-size:40px;font-weight:800;letter-spacing:-1px;line-height:1}
   #speedunit{font-size:11px;letter-spacing:3px;opacity:.8;font-weight:700}
   #speedbar{width:132px;height:7px;background:rgba(4,18,30,.55);border:1px solid rgba(255,255,255,.35);
@@ -47,7 +48,7 @@
 
   /* ---------- controls ---------- */
   /* cardio */
-  #cardiobox{position:absolute;top:118px;left:16px;width:176px;pointer-events:none}
+  #cardiobox{position:absolute;top:158px;left:16px;width:176px;pointer-events:none}
   #cardiobox .lab{font-size:9.5px;letter-spacing:3px;opacity:.8;font-weight:800;margin-bottom:3px}
   #cardiobar{height:11px;background:rgba(4,18,30,.6);border:1px solid rgba(255,255,255,.35);border-radius:6px;overflow:hidden}
   #cardiofill{height:100%;width:100%;background:linear-gradient(90deg,#39d98a,#ffd23f);transition:width .08s linear}
@@ -124,9 +125,10 @@
   .credit{position:absolute;bottom:12px;font-size:10px;letter-spacing:1.8px;opacity:.42;z-index:2;pointer-events:none}
   @media (max-width:560px){
     .brief{grid-template-columns:1fr;font-size:12px}
-    #gauge{width:62px;height:62px}#knNeedle{transform-origin:31px 31px}
-    #speedval{font-size:30px}#timebar{width:130px}
+    #minimap{width:60px;height:118px}
+    #speedval{font-size:26px}#timebar{width:130px}
     #speedbox{gap:8px}
+    #cardiobox{top:146px}
     #speedbar{width:92px}
     #info{right:12px;font-size:11px;letter-spacing:1px}
     #info .v{font-size:16px}
@@ -155,19 +157,10 @@
 
 <!-- ================= HUD ================= -->
 <div class="hud" id="speedbox">
-  <div id="gauge">
-    <svg viewBox="0 0 78 78">
-      <circle cx="39" cy="39" r="33" fill="rgba(4,18,30,.55)" stroke="rgba(255,255,255,.28)" stroke-width="2"/>
-      <path d="M 11 58 A 33 33 0 1 1 67 58" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="3" stroke-linecap="round"/>
-      <line id="knNeedle" x1="39" y1="39" x2="39" y2="12" stroke="#ffd23f" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="39" cy="39" r="3.4" fill="#ffd23f"/>
-    </svg>
-    <div style="position:absolute;left:0;right:0;bottom:-3px;text-align:center">
-      <span id="speedval">0</span>
-    </div>
-  </div>
-  <div>
+  <canvas id="minimap" width="74" height="132"></canvas>
+  <div id="speedread">
     <div id="speedunit">KNOTS</div>
+    <div><span id="speedval">0</span></div>
     <div id="speedbar"><div id="speedfill"></div></div>
   </div>
 </div>
@@ -211,7 +204,7 @@
   <div class="card">
     <h1>FOIL RUSH</h1>
     <h2>DOWNWIND FOILING</h2>
-    <div class="place">PORS PÉRON → PORS THÉOLEN &nbsp;·&nbsp; PRESQU'ÎLE DE CROZON, FINISTÈRE</div>
+    <div class="place">CAMARET → GOULET DE BREST → PLAGE DU MOULIN BLANC &nbsp;·&nbsp; FINISTÈRE</div>
 
     <div class="brief">
       <div><span class="k">Get up</span><br>Paddle hard <b>just before a crest</b> arrives — that is what lifts the foil. Spamming just burns cardio.</div>
@@ -219,19 +212,19 @@
       <div><span class="k">Bumps</span><br>Drop down a swell face and it <b>throws you forward</b> — free speed and free cardio. Link them for combo.</div>
       <div><span class="k">Balance</span><br>The foil runs away past <b>~50° of bank</b> and will breach if you stop <b>pumping</b>. It banks on the foil axis, not the deck.</div>
       <div><span class="k">Cardio</span><br>Every stroke and pump burns it. Gliding a bump tops it back up. Empty means weak strokes.</div>
-      <div><span class="k">Shore</span><br>Rocky coves, pinnacle reefs, granite. Running the beach ends your run.</div>
+      <div><span class="k">Shore</span><br>Granite walls of the Goulet, the granite of Plougastel, then the sands of the Moulin Blanc. Running the beach ends your run.</div>
       <div><span class="k">Wind</span><br><b>21 kn</b> astern, with gusts and sets. Tune in or get swamped.</div>
     </div>
 
     <div class="courses">
-      <button data-course="short" class="on">SPRINT · 4 KM</button>
-      <button data-course="full">FULL COURSE · 16 KM</button>
+      <button data-course="short" class="on">SPRINT · 9 KM</button>
+      <button data-course="full">FULL COURSE · 20 KM</button>
     </div>
 
     <div>
       <button id="startbtn">START RUN</button>
     </div>
-    <div class="credit">SWELL 8 COMPONENTS GERSTNER &nbsp;·&nbsp; FOIL 1380 CM² HIGH ASPECT &nbsp;·&nbsp; MAST 80 CM</div>
+    <div class="credit">COASTLINE © OPENSTREETMAP &nbsp;·&nbsp; SWELL 8 COMPONENTS GERSTNER &nbsp;·&nbsp; FOIL 1380 CM² &nbsp;·&nbsp; MAST 80 CM</div>
   </div>
 </div>
 
@@ -269,7 +262,10 @@ import * as THREE from './three.module.js';
 import { Game } from './app.js';
 try {
   const game = new Game(document.getElementById('c'));
-  if (location.search.indexOf('debug') >= 0) window.__foil = game;
+  if (location.search.indexOf('debug') >= 0) {
+    window.__foil = game;
+    import('./coast.js').then(m => { window.__coast = m; });
+  }
 } catch (err) {
   const d = document.createElement('div');
   d.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#300;color:#f66;font-size:15px;z-index:99;white-space:pre-wrap;padding:24px';

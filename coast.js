@@ -1,555 +1,444 @@
-// coast.js — Presqu'île de Crozon shoreline (Finistère, Bretagne).
+// coast.js — the real Goulet de Brest and rade, built from OpenStreetMap.
 //
-// Geology that drives the look (from real references):
-//  * grès armoricain — ochre/rust sandstone, thick horizontal bedding planes,
-//    standing as near-vertical cliff walls pierced by gullies (Pointe de Pen-Hir,
-//    Cap de la Chèvre, Pointe de Dinan)
-//  * granite boulders, grey and the pink of the Côte de Granit Rose
-//  * plateau crowned with bruyère (heather, purple) and ajoncs (gorse, yellow)
-//  * wide pale-sand coves with dunes and marram (Pors Péron, Pors Théolen)
-//  * wind-bent maritime pines, slate-roof stone houses, Breton lighthouses
-//  * offshore pinnacle stacks (Tas de Pois silhouette)
+// geo.js carries the surveyed coastline (45 polylines, ~1460 points, 5 m
+// simplification) in the game frame: +z down the course, +x to port. This file
+// turns that survey into land: cliff bands that follow the surveyed shore, the
+// seabed, the surf, the props and the landmarks.
 //
-// The shoreline is a deterministic sum of sines evaluated identically in JS and
-// GLSL, so what you crash into is exactly what you see.
+// The physics samples the SAME functions that build the geometry, so what you
+// crash into is exactly what you see.
 import * as THREE from './three.module.js';
+import {
+  COAST, COAST_SIDE, TRACK, FINISH_Z, COURSE_LENGTH, LIGHTHOUSE, BRIDGE, BEACH, PIERS, LANDMARKS,
+} from './geo.js';
 
-export const FINISH_Z = 16000;
-export const START_Z = 0;
+export { FINISH_Z, COURSE_LENGTH, LANDMARKS, TRACK, BEACH, BRIDGE, PIERS, LIGHTHOUSE };
 
-// ---------------------------------------------------------------- shared math
-export const SHORE_GLSL = `
-float shoreX(float z){
-  return -175.0
-       + 62.0 * sin(z * 0.00310 + 0.7)
-       + 38.0 * sin(z * 0.00710 + 2.1)
-       + 21.0 * sin(z * 0.01730 + 4.4)
-       + 11.0 * sin(z * 0.03100 + 1.2);
-}
-float cliffAmt(float z){
-  float a = 0.5 + 0.5 * sin(z * 0.000420 + 1.3);
-  float b = 0.5 + 0.5 * sin(z * 0.001100 + 4.0);
-  float c = 0.5 + 0.5 * sin(z * 0.002900 + 0.2);
-  float v = clamp(a * 0.58 + b * 0.30 + c * 0.24, 0.0, 1.0);
-  float cove0 = exp(-pow((z - 0.0) / 300.0, 2.0));
-  float coveF = exp(-pow((z - FINZ) / 300.0, 2.0));
-  return v * (1.0 - clamp(cove0 + coveF, 0.0, 1.0) * 0.93);
-}
-float sandWidth(float ca){ return 8.0 + 58.0 * (1.0 - ca); }
-float cliffHeight(float ca){ return 6.0 + 44.0 * ca; }
-float cliffRun(float ca){ return 5.0 + 27.0 * ca; }
-float coastProfile(float d, float ca){
-  float sw = sandWidth(ca);
-  float ch = cliffHeight(ca);
-  float cr = cliffRun(ca);
-  float beach = min(d, sw) * (0.95 / max(sw, 1.0));
-  float t = clamp((d - sw) / cr, 0.0, 1.0);
-  float rise = ch * (t * t * (3.0 - 2.0 * t));
-  float plateau = max(0.0, d - sw - cr) * 0.055;
-  return beach + rise + plateau;
-}
-`;
+// ---------------------------------------------------------------- segment index
+const HC = 160;                       // hash cell, metres
+const SEG = [];
+const GRID = new Map();
+const key = (cx, cz) => (cx * 73856093) ^ (cz * 19349663);
 
-export function shoreX(z) {
-  return -175.0
-    + 62.0 * Math.sin(z * 0.00310 + 0.7)
-    + 38.0 * Math.sin(z * 0.00710 + 2.1)
-    + 21.0 * Math.sin(z * 0.01730 + 4.4)
-    + 11.0 * Math.sin(z * 0.03100 + 1.2);
-}
-export function cliffAmt(z) {
-  const a = 0.5 + 0.5 * Math.sin(z * 0.000420 + 1.3);
-  const b = 0.5 + 0.5 * Math.sin(z * 0.001100 + 4.0);
-  const c = 0.5 + 0.5 * Math.sin(z * 0.002900 + 0.2);
-  const v = Math.max(0, Math.min(1, a * 0.58 + b * 0.30 + c * 0.24));
-  const cove0 = Math.exp(-Math.pow(z / 300.0, 2));
-  const coveF = Math.exp(-Math.pow((z - FINISH_Z) / 300.0, 2));
-  return v * (1 - Math.min(1, cove0 + coveF) * 0.93);
+COAST.forEach((line, li) => {
+  const sgn = (COAST_SIDE && COAST_SIDE[li]) || 1;     // land side, decided from SRTM
+  for (let i = 0; i + 3 < line.length; i += 2) {
+    const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3];
+    const dx = bx - ax, dz = bz - az;
+    const L = Math.hypot(dx, dz);
+    if (L < 0.05) continue;
+    const s = { ax, az, ux: dx / L, uz: dz / L, L, sgn };
+    SEG.push(s);
+    const c0 = Math.floor(Math.min(ax, bx) / HC), c1 = Math.floor(Math.max(ax, bx) / HC);
+    const r0 = Math.floor(Math.min(az, bz) / HC), r1 = Math.floor(Math.max(az, bz) / HC);
+    for (let cx = c0; cx <= c1; cx++) {
+      for (let cz = r0; cz <= r1; cz++) {
+        const k = key(cx, cz);
+        let a = GRID.get(k);
+        if (!a) GRID.set(k, a = []);
+        a.push(s);
+      }
+    }
+  }
+});
+
+// Nearest surveyed shore. Positive distance is inland, negative is at sea.
+// land normal is (uz, -ux): the OSM coastline keeps land on that side.
+export function coastQuery(x, z, maxR = 420) {
+  const cx = Math.floor(x / HC), cz = Math.floor(z / HC);
+  let best = null, bestD = Infinity;
+  for (let r = 0; r <= 4; r++) {
+    for (let ix = cx - r; ix <= cx + r; ix++) {
+      for (let iz = cz - r; iz <= cz + r; iz++) {
+        if (Math.max(Math.abs(ix - cx), Math.abs(iz - cz)) !== r) continue;
+        const arr = GRID.get(key(ix, iz));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const s = arr[i];
+          let t = ((x - s.ax) * s.ux + (z - s.az) * s.uz) / s.L;
+          t = t < 0 ? 0 : (t > 1 ? 1 : t);
+          const px = s.ax + s.ux * s.L * t, pz = s.az + s.uz * s.L * t;
+          const d = Math.hypot(x - px, z - pz);
+          if (d < bestD) {
+            bestD = d;
+            const cross = s.ux * (z - s.az) - s.uz * (x - s.ax);
+            const inland = s.sgn > 0 ? cross < 0 : cross > 0;
+            best = { d, land: inland, nx: s.sgn * s.uz, nz: -s.sgn * s.ux, px, pz };
+          }
+        }
+      }
+    }
+    if (best && bestD <= r * HC) break;
+  }
+  if (!best) return { d: maxR, land: false, nx: 0, nz: 0, px: x, pz: z };
+  return best;
 }
 
+// The course centreline, interpolated: AI riders and the minimap use it.
+export function trackX(z) {
+  let i = 0;
+  while (i < TRACK.length - 2 && TRACK[i + 1][1] < z) i++;
+  const a = TRACK[i], b = TRACK[Math.min(i + 1, TRACK.length - 1)];
+  const dz = b[1] - a[1];
+  const f = dz > 1e-6 ? Math.max(0, Math.min(1, (z - a[1]) / dz)) : 0;
+  return a[0] + (b[0] - a[0]) * f;
+}
 
-// ---- shared noise: identical, precision-stable in JS and GLSL ----
-// "hash without sine": only fract/mul/add, so float32 (GLSL) and float64 (JS)
-// agree to ~1e-6 and terrain height matches between the two exactly enough for
-// prop placement to stay glued to the ground.
-export const NOISE_GLSL = `
-float hash12(vec2 p){
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
+export function coastDist(x, z) {
+  const q = coastQuery(x, z);
+  return q.land ? q.d : -q.d;
 }
-float vnoise(vec2 p){
-  vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-  float a = hash12(i), b = hash12(i+vec2(1.0,0.0));
-  float c = hash12(i+vec2(0.0,1.0)), d = hash12(i+vec2(1.0,1.0));
-  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
-}
-float fbm(vec2 p){ float a=0.5,s=0.0; for(int i=0;i<4;i++){ s+=a*vnoise(p); p*=2.07; a*=0.5;} return s; }
-`;
 
-function fract(x) { return x - Math.floor(x); }
-export function jsHash12(x, y) {
-  let a = fract(x * 0.1031), b = fract(y * 0.1031), c = fract(x * 0.1031);
-  const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
-  a += d; b += d; c += d;
-  return fract((a + b) * c);
+// ---------------------------------------------------------------- relief
+// Value noise, cheap and deterministic: the same in JS and in the shader.
+function hash2(x, y) {
+  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return s - Math.floor(s);
 }
-export function jsVnoise(x, y) {
-  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-  const a = jsHash12(ix, iy), b = jsHash12(ix + 1, iy);
-  const c = jsHash12(ix, iy + 1), d = jsHash12(ix + 1, iy + 1);
-  return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
-}
-export function jsFbm(x, y) { let a = 0.5, s = 0; for (let i = 0; i < 4; i++) { s += a * jsVnoise(x, y); x *= 2.07; y *= 2.07; a *= 0.5; } return s; }
-
-function hash2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
 function vnoise(x, y) {
-  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
   const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
   return (hash2(ix, iy) * (1 - ux) + hash2(ix + 1, iy) * ux) * (1 - uy)
        + (hash2(ix, iy + 1) * (1 - ux) + hash2(ix + 1, iy + 1) * ux) * uy;
 }
+function fbm(x, y) {
+  let a = 0.5, s = 0;
+  for (let i = 0; i < 4; i++) { s += a * vnoise(x, y); x *= 2.07; y *= 2.07; a *= 0.5; }
+  return s;
+}
 
+// How tall the shore is where it stands. The Iroise and the goulet are granite
+// walls, the rade softens to slopes, Brest is quayed, the Moulin Blanc is dunes.
+function cliffTop(z) {
+  if (z > 18800) return 5.5 + 3.0 * Math.sin(z * 0.0041 + 0.7);          // dunes
+  if (z > 13600) {
+    const k = Math.min(1, (z - 13600) / 4200);
+    return (3.5 + 26 * Math.sin(z * 0.0011 + 2.2) * 0.5 + 12) * (1 - k) + 6 * k;  // city quays
+  }
+  const base = 30 + 13 * Math.sin(z * 0.00042 + 1.1) + 9 * Math.sin(z * 0.00115 + 3.0);
+  return Math.max(9, base);                                              // cliffs
+}
 
-// The rendered terrain is a linear interpolation of a ~2 m x ~9 m grid, so the
-// analytic height can sit several metres above the drawn surface on a crest.
-// Sampling the cell corners and taking the minimum keeps props buried, never floating.
+const BEACH_SEG = [];
+if (BEACH.length >= 4) {
+  for (let i = 0; i + 3 < BEACH.length; i += 2) {
+    const ax = BEACH[i], az = BEACH[i + 1], bx = BEACH[i + 2], bz = BEACH[i + 3];
+    const L = Math.hypot(bx - ax, bz - az);
+    if (L > 0.5) BEACH_SEG.push({ ax, az, ux: (bx - ax) / L, uz: (bz - az) / L, L });
+  }
+}
+function beachNear(x, z) {
+  let d = Infinity;
+  for (const s of BEACH_SEG) {
+    let t = ((x - s.ax) * s.ux + (z - s.az) * s.uz) / s.L;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    d = Math.min(d, Math.hypot(x - (s.ax + s.ux * s.L * t), z - (s.az + s.uz * s.L * t)));
+  }
+  if (d === Infinity) return 0;
+  return Math.max(0, Math.min(1, (620 - d) / 420));       // 0 outside, 1 on the sand
+}
+
+export function terrainH(x, z) {
+  const q = coastQuery(x, z);
+  const d = q.d;
+  if (!q.land) return -1.3 - Math.min(d, 45) * 0.085;      // seabed shelf
+  const beach = beachNear(x, z);
+  const top = cliffTop(z) * (1 - 0.86 * beach);
+  const sw = 8 + 74 * beach;                                // sand ramp width
+  const cr = 6 + 24 * Math.min(1, top / 34);                // cliff run
+  const sand = Math.min(d, sw) * (1.1 / Math.max(sw, 1));
+  const t = Math.max(0, Math.min(1, (d - sw) / cr));
+  const rise = top * (t * t * (3 - 2 * t));
+  const plat = Math.max(0, d - sw - cr) * 0.055;
+  let h = sand + rise + plat;
+  const mask = Math.max(0, Math.min(1, d / 12));
+  h += (fbm(x * 0.017, z * 0.017) - 0.5) * (3 + top * 0.34) * mask;
+  h += (fbm(x * 0.062, z * 0.062) - 0.5) * 1.5 * mask;
+  return h;
+}
+
+// Rendered land is a mesh, the analytic height can sit above it on a crest.
 export function groundMin(x, z) {
-  const dx = 2.0, dz = 4.5;
   let h = terrainH(x, z);
-  for (const [ox, oz] of [[dx,0],[-dx,0],[0,dz],[0,-dz],[dx,dz],[-dx,-dz],[dx,-dz],[-dx,dz]]) {
+  for (const [ox, oz] of [[2, 0], [-2, 0], [0, 4], [0, -4], [2, 4], [-2, -4], [2, -4], [-2, 4]]) {
     h = Math.min(h, terrainH(x + ox, z + oz));
   }
   return h;
 }
 
-export function terrainH(x, z) {
-  const ca = cliffAmt(z);
-  const d = shoreX(z) - x;
-  if (d <= 0) return -1.2 + d * 0.13;
-  const sw = 8 + 58 * (1 - ca), ch = 6 + 44 * ca, cr = 5 + 27 * ca;
-  const beach = Math.min(d, sw) * (0.95 / Math.max(sw, 1));
-  const t = Math.max(0, Math.min(1, (d - sw) / cr));
-  const rise = ch * (t * t * (3 - 2 * t));
-  const plat = Math.max(0, d - sw - cr) * 0.055;
-  let h = beach + rise + plat;
-  const mask = Math.max(0, Math.min(1, d / 14));
-  h += (jsFbm(x * 0.019, z * 0.019) - 0.5) * 9.0 * ca * mask;
-  h += (jsFbm(x * 0.058, z * 0.058) - 0.5) * 1.7 * mask;
-  return h;
+// ---------------------------------------------------------------- land mesh
+const RINGS = [1.2, 7, 20, 52, 130, 320];      // metres inland
+const C_SAND = new THREE.Color(0xd8c8a2);
+const C_ROCK = new THREE.Color(0x6d7073);
+const C_OCHRE = new THREE.Color(0x9b7048);
+const C_GRASS = new THREE.Color(0x59683c);
+const C_HEATH = new THREE.Color(0x6b5a75);
+const C_QUAY = new THREE.Color(0x8d8d88);
+
+function ringColor(h, slope, beach, z) {
+  if (beach > 0.45 && h < 3.2) return C_SAND;
+  if (h < 1.2) return C_SAND;
+  if (slope > 0.75) return (Math.sin(z * 0.004) > 0 ? C_ROCK : C_OCHRE);
+  if (h < 6) return C_ROCK;
+  if (z > 13600 && z < 18800) return C_QUAY;
+  return Math.sin(z * 0.013 + h) > 0.35 ? C_GRASS : C_HEATH;
 }
 
-// ---------------------------------------------------------------- GLSL terrain
-const COAST_VERT = `
-uniform vec2  uOrigin;
-uniform float uTime;
-uniform float uFinZ;
-${SHORE_GLSL.replace('FINZ', 'uFinZ')}
-varying vec3  vWorld;
-varying vec3  vNorm;
-varying float vD;
-varying float vCa;
-${NOISE_GLSL}
-
-float th(vec2 p){
-  float ca = cliffAmt(p.y);
-  float d  = shoreX(p.y) - p.x;
-  if (d <= 0.0) return -1.2 + d * 0.13;
-  float h = coastProfile(d, ca);
-  float mask = clamp(d / 14.0, 0.0, 1.0);
-  h += (fbm(p*0.019) - 0.5) * 9.0 * ca * mask;
-  h += (fbm(p*0.058) - 0.5) * 1.7 * mask;
-  return h;
-}
-void main(){
-  vec2 base = position.xz + uOrigin;
-  float e = 3.0;
-  float h  = th(base);
-  vec3 n = normalize(vec3(-(th(base+vec2(e,0.0))-th(base-vec2(e,0.0)))/(2.0*e), 1.0,
-                         -(th(base+vec2(0.0,e))-th(base-vec2(0.0,e)))/(2.0*e)));
-  vec3 p = vec3(base.x, h, base.y);
-  vWorld = p; vNorm = n;
-  vD = shoreX(base.y) - base.x;
-  vCa = cliffAmt(base.y);
-  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-}`;
-
-const COAST_FRAG = `
-precision highp float;
-uniform vec3 uSun, uSkyCol, uFogCol;
-uniform float uTime;
-varying vec3 vWorld; varying vec3 vNorm; varying float vD; varying float vCa;
-${NOISE_GLSL}
-
-void main(){
-  vec3 N = normalize(vNorm);
-  vec3 L = normalize(uSun);
-  vec3 V = normalize(cameraPosition - vWorld);
-  float h = vWorld.y;
-  float slope = 1.0 - clamp(N.y, 0.0, 1.0);
-
-  float fine   = fbm(vWorld.xz * 0.9);
-  float mid    = fbm(vWorld.xz * 0.14);
-  // horizontal bedding planes of the grès armoricain: thick, slightly wavy strata
-  float dir  = atan(N.z, N.x);
-  float band = 0.5 + 0.5 * sin(h * 1.05 + mid * 6.0 + sin(vWorld.z * 0.02) * 1.4);
-  float band2= 0.5 + 0.5 * sin(h * 3.30 + mid * 3.0);
-  // vertical joints / gullies cutting the wall
-  float joint = smoothstep(0.46, 0.60, fbm(vec2(vWorld.z * 0.28, h * 0.06)));
-
-  vec3 sandstoneDark = vec3(0.36, 0.22, 0.14);
-  vec3 sandstoneMid  = vec3(0.60, 0.36, 0.20);
-  vec3 sandstoneWarm = vec3(0.82, 0.54, 0.30);
-  vec3 graniteGrey   = mix(vec3(0.46,0.45,0.46), vec3(0.64,0.63,0.64), fine);
-  vec3 granitePink   = mix(vec3(0.68,0.52,0.50), vec3(0.80,0.66,0.63), fine);
-
-  vec3 strata = mix(sandstoneDark, sandstoneMid, band);
-  strata = mix(strata, sandstoneWarm, smoothstep(0.55, 0.95, band2) * 0.55);
-  vec3 granite = mix(graniteGrey, granitePink,
-                     smoothstep(0.52, 0.78, 0.5 + 0.5*sin(vWorld.z*0.013 + mid*4.0)));
-  vec3 rock = mix(granite, strata, smoothstep(0.30, 0.70, mid));
-  rock *= 0.74 + 0.26 * band;                       // bedding shadows
-  rock *= 1.0 - joint * 0.34;                       // dark gullies
-  rock *= 0.88 + 0.24 * fine;                       // grain
-
-  vec3 sand   = mix(vec3(0.88,0.80,0.63), vec3(0.79,0.71,0.53), fine);
-  vec3 wetSand= vec3(0.52,0.47,0.37);
-  vec3 heather= mix(vec3(0.36,0.24,0.44), vec3(0.26,0.17,0.33), fine);
-  vec3 gorse  = mix(vec3(0.72,0.58,0.20), vec3(0.58,0.46,0.14), fine);
-  vec3 grass  = mix(vec3(0.28,0.36,0.20), vec3(0.20,0.28,0.14), fine);
-
-  // ---- masks ----
-  float rockMask = smoothstep(0.16, 0.46, slope);
-  float nearSea  = 1.0 - smoothstep(2.0, 26.0, vD);
-  float veg      = (1.0 - rockMask) * smoothstep(1.6, 6.0, h) * smoothstep(6.0, 26.0, vD);
-  float sandMask = (1.0 - rockMask) * (1.0 - veg) * (1.0 - vCa*0.35)
-                 * smoothstep(4.0, 0.6, h) * (1.0 - smoothstep(30.0, 70.0, vD));
-
-  vec3 col = rock;
-  col = mix(col, mix(wetSand, sand, smoothstep(0.0, 1.6, h)), smoothstep(2.2, 0.2, h) * (1.0 - rockMask*0.7));
-  col = mix(col, sand, clamp(sandMask, 0.0, 1.0));
-  float flower = 0.5 + 0.5*sin(vWorld.z*0.0035 + vWorld.x*0.007 + mid*7.0);
-  vec3 moor = mix(grass, mix(heather, gorse, smoothstep(0.30,0.80,flower)), smoothstep(0.10,0.70,flower));
-  col = mix(col, moor, clamp(veg, 0.0, 1.0));
-
-  // ambient occlusion in the creases
-  col *= 0.80 + 0.20 * clamp(N.y, 0.0, 1.0);
-
-  // ---- lighting ----
-  float diff = max(dot(N, L), 0.0);
-  float sky  = 0.5 + 0.5 * N.y;
-  vec3 light = uSkyCol * sky * 0.62 + vec3(1.0,0.94,0.82) * diff * 1.05;
-  col *= light;
-
-  float dist = length(cameraPosition - vWorld);
-  float fogF = 1.0 - exp(-pow(dist / 1300.0, 2.1));
-  col = mix(col, uFogCol, clamp(fogF * 0.95, 0.0, 0.88));
-
-  gl_FragColor = vec4(col, 1.0);
-}`;
-
-// ---------------------------------------------------------------- builder
 export function makeCoast(scene) {
-  const COAST_W = 900, COAST_L = 2800;
-  const CX = -250;                                   // mesh centred here in X
-  const geo = new THREE.PlaneGeometry(COAST_W, COAST_L, 230, 320);
-  geo.rotateX(-Math.PI / 2);
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uOrigin: { value: new THREE.Vector2(CX, 0) },
-      uTime: { value: 0 }, uFinZ: { value: FINISH_Z },
-      uSun: { value: new THREE.Vector3(0.32, 0.40, -0.86).normalize() },
-      uSkyCol: { value: new THREE.Color(0xa6c8e2) },
-      uFogCol: { value: new THREE.Color(0xbcd4e6) },
-    },
-    vertexShader: COAST_VERT, fragmentShader: COAST_FRAG,
+  const pos = [], col = [], idx = [];
+  const c = new THREE.Color();
+
+  COAST.forEach((line, li) => {
+    if (line.length < 6) return;
+    const side = (COAST_SIDE && COAST_SIDE[li]) || 1;
+    const n = line.length / 2;
+    const base = pos.length / 3;
+    let prevH = 0;
+    for (let i = 0; i < n; i++) {
+      const x = line[i * 2], z = line[i * 2 + 1];
+      // land normal from the neighbouring points
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+      const tx = line[i1 * 2] - line[i0 * 2], tz = line[i1 * 2 + 1] - line[i0 * 2 + 1];
+      const tl = Math.hypot(tx, tz) || 1;
+      const nx = side * tz / tl, nz = -side * tx / tl;          // land side
+      const beach = beachNear(x, z);
+      for (let r = 0; r < RINGS.length; r++) {
+        const off = RINGS[r];
+        const px = x + nx * off, pz = z + nz * off;
+        const h = r === 0 ? -1.1 : terrainH(px, pz);
+        const slope = Math.min(1, Math.abs(h - prevH) / Math.max(3, off));
+        prevH = h;
+        pos.push(px, h, pz);
+        c.copy(ringColor(h, slope, beach, z));
+        if (r === 0) c.multiplyScalar(0.72);      // wet rock at the waterline
+        col.push(c.r, c.g, c.b);
+      }
+    }
+    for (let i = 0; i < n - 1; i++) {
+      for (let r = 0; r < RINGS.length - 1; r++) {
+        const a = base + i * RINGS.length + r;
+        const b = a + 1;
+        const cc = a + RINGS.length;
+        const d = cc + 1;
+        idx.push(a, cc, b, b, cc, d);
+      }
+    }
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-  scene.add(mesh);
 
-  // ---------- instanced flora & loose rock ----------
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const land = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
+    vertexColors: true, flatShading: true, side: THREE.DoubleSide,
+  }));
+  land.frustumCulled = false;
+  scene.add(land);
+
+  // ---------- surf ribbon along the surveyed shore
+  const spos = [], sidx = [];
+  COAST.forEach((line, li) => {
+    const side = (COAST_SIDE && COAST_SIDE[li]) || 1;
+    const n = line.length / 2;
+    if (n < 3) return;
+    const b = spos.length / 3;
+    for (let i = 0; i < n; i++) {
+      const x = line[i * 2], z = line[i * 2 + 1];
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+      const tx = line[i1 * 2] - line[i0 * 2], tz = line[i1 * 2 + 1] - line[i0 * 2 + 1];
+      const tl = Math.hypot(tx, tz) || 1;
+      const nx = side * tz / tl, nz = -side * tx / tl;
+      spos.push(x - nx * 3, 0.28, z - nz * 3);
+      spos.push(x + nx * 13, 0.16, z + nz * 13);
+    }
+    for (let i = 0; i < n - 1; i++) {
+      const a = b + i * 2;
+      sidx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  });
+  const sgeo = new THREE.BufferGeometry();
+  sgeo.setAttribute('position', new THREE.Float32BufferAttribute(spos, 3));
+  sgeo.setIndex(sidx);
+  sgeo.computeVertexNormals();
+  const surf = new THREE.Mesh(sgeo, new THREE.MeshBasicMaterial({
+    color: 0xeaf6fa, transparent: true, opacity: 0.38, depthWrite: false,
+  }));
+  surf.frustumCulled = false;
+  surf.renderOrder = 2;
+  scene.add(surf);
+
+  // ---------- shoreline boulders and plateau cover
   const dummy = new THREE.Object3D();
-  const cInst = new THREE.Color();
+  const boulders = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(1, 0),
+    new THREE.MeshLambertMaterial({ flatShading: true }), 900);
+  boulders.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(900 * 3), 3);
+  boulders.frustumCulled = false;
+  scene.add(boulders);
 
-  const boulderGeo = new THREE.IcosahedronGeometry(1, 0);
-  const boulderMat = new THREE.MeshLambertMaterial({ flatShading: true });
-  const NB = 560;
-  const boulders = new THREE.InstancedMesh(boulderGeo, boulderMat, NB);
-  boulders.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(NB * 3), 3);
-  boulders.frustumCulled = false; scene.add(boulders);
+  const shrubs = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(1, 1),
+    new THREE.MeshLambertMaterial({ flatShading: true }), 2400);
+  shrubs.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(2400 * 3), 3);
+  shrubs.frustumCulled = false;
+  scene.add(shrubs);
 
-  // low dense mats of heather / gorse — NOT boulder-shaped
-  const matGeo = new THREE.IcosahedronGeometry(1, 1);
-  const matMat = new THREE.MeshLambertMaterial({ flatShading: true });
-  const NS = 2200;
-  const shrubs = new THREE.InstancedMesh(matGeo, matMat, NS);
-  shrubs.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(NS * 3), 3);
-  shrubs.frustumCulled = false; scene.add(shrubs);
-
-  const trGeo = new THREE.CylinderGeometry(0.13, 0.26, 1, 6);
-  const foGeo = new THREE.IcosahedronGeometry(1, 1);
-  const treeMat = new THREE.MeshLambertMaterial({ flatShading: true });
-  const NT = 300;
-  const trunks = new THREE.InstancedMesh(trGeo, treeMat, NT);
-  trunks.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(NT * 3), 3);
-  const crowns = new THREE.InstancedMesh(foGeo, treeMat, NT);
-  crowns.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(NT * 3), 3);
-  trunks.frustumCulled = crowns.frustumCulled = false;
-  scene.add(trunks, crowns);
-
-  // ---------- landmarks ----------
-  const landmarks = new THREE.Group(); scene.add(landmarks);
-
-  function lighthouse(x, z, scale) {
-    const g = new THREE.Group();
-    const white = new THREE.MeshStandardMaterial({ color: 0xf4f2ec, roughness: 0.75 });
-    const red = new THREE.MeshStandardMaterial({ color: 0xb8352a, roughness: 0.70 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1e2227, roughness: 0.60 });
-    const glassM = new THREE.MeshStandardMaterial({ color: 0xffe9a6, emissive: 0x6a5410, roughness: 0.25 });
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 2.5, 17, 20), white);
-    tower.position.y = 8.5; g.add(tower);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(1.48, 1.60, 3.0, 20), red);
-    band.position.y = 15.0; g.add(band);
-    const gallery = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.15, 0.55, 20), dark);
-    gallery.position.y = 17.3; g.add(gallery);
-    const rail = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.06, 6, 20), dark);
-    rail.rotation.x = Math.PI / 2; rail.position.y = 18.1; g.add(rail);
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.30, 1.30, 2.3, 14), glassM);
-    lantern.position.y = 18.6; g.add(lantern);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.62, 1.7, 14), dark);
-    roof.position.y = 20.6; g.add(roof);
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.4, 3.2, 18), red);
-    base.position.y = 1.6; g.add(base);
-    const bea = new THREE.Mesh(new THREE.ConeGeometry(2.2, 3.2, 10), white);
-    bea.position.set(0, 3.0, 0); g.add(bea);
-    g.position.set(x, terrainH(x, z) - 0.5, z);
-    g.scale.setScalar(scale);
-    landmarks.add(g);
-    return g;
-  }
-
-  function stoneHouse(x, z, w, d, rot) {
-    const g = new THREE.Group();
-    const wallCol = [0xece7db, 0xdcd2be, 0xcabfa8, 0xc2c7c3][Math.floor(Math.random() * 4)];
-    const wall = new THREE.MeshStandardMaterial({ color: wallCol, roughness: 0.85 });
-    const slate = new THREE.MeshStandardMaterial({ color: 0x454b54, roughness: 0.8 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, 3.3, d), wall);
-    body.position.y = 1.65; g.add(body);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.80, 2.3, 4), slate);
-    roof.position.y = 4.45; roof.rotation.y = Math.PI / 4; g.add(roof);
-    const chim = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.7, 0.6), slate);
-    chim.position.set(w * 0.26, 5.2, 0); g.add(chim);
-    g.position.set(x, terrainH(x, z), z);
-    g.rotation.y = rot;
-    landmarks.add(g);
-    return g;
-  }
-
-  function jetty(x, z, len, rot) {
-    const g = new THREE.Group();
-    const stone = new THREE.MeshStandardMaterial({ color: 0x6d6a63, roughness: 0.9 });
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(len, 3.4, 2.6), stone);
-    wall.position.y = 1.0; g.add(wall);
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(len, 0.35, 3.0), stone);
-    cap.position.y = 2.8; g.add(cap);
-    for (let i = 0; i < 5; i++) {
-      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 3.4, 8), stone);
-      b.position.set(-len / 2 + 2 + i * (len - 4) / 4, 1.0, 1.0); g.add(b);
-    }
-    g.position.set(x, 0.2, z); g.rotation.y = rot;
-    landmarks.add(g);
-    return g;
-  }
-
-  // start hamlet (Pors Péron) + jetty, a headland lighthouse mid-course and
-  // the finish lighthouse
-  lighthouse(-345, 720, 1.30);
-  lighthouse(-320, FINISH_Z - 780, 1.5);
-  jetty(shoreX(120) + 22, 120, 34, 0.10);
-  for (let i = 0; i < 11; i++) {
-    const z = 20 + i * 42 + (Math.random() - 0.5) * 14;
-    const x = shoreX(z) - 78 - Math.random() * 90;
-    stoneHouse(x, z, 7 + Math.random() * 4.5, 6 + Math.random() * 3.5, Math.random() * 0.8 - 0.4);
-  }
-  for (let i = 0; i < 6; i++) {
-    const z = 70 + i * 55 + Math.random() * 20;
-    const x = shoreX(z) - 150 - Math.random() * 70;
-    stoneHouse(x, z, 9 + Math.random() * 5, 7 + Math.random() * 4, Math.random() * 1.2);
-  }
-
-  // ---------- obstacles / reefs ----------
-  const reefs = [];
-  const reefGroup = new THREE.Group(); scene.add(reefGroup);
-  const reefMat = new THREE.MeshLambertMaterial({ color: 0x6d7066, flatShading: true });
-  const stackMat = new THREE.MeshLambertMaterial({ color: 0x797b70, flatShading: true });
-
-  // ---------- start / finish gates ----------
-  const markers = new THREE.Group(); scene.add(markers);
-  const flagCanvas = (() => {
-    const cv = document.createElement('canvas'); cv.width = 160; cv.height = 20;
-    const cx = cv.getContext('2d');
-    for (let i = 0; i < 160; i++) for (let j = 0; j < 20; j++) {
-      cx.fillStyle = ((i + j) % 2) ? '#fff' : '#15181c'; cx.fillRect(i, j, 1, 1);
-    }
-    return new THREE.CanvasTexture(cv);
-  })();
-  function gate(z, checker, label) {
-    const g = new THREE.Group();
-    const postMat = new THREE.MeshStandardMaterial({ color: 0xf5b731, roughness: 0.7 });
-    const x1 = shoreX(z) + 24, x2 = shoreX(z) + 330;
-    for (const x of [x1, x2]) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 13, 10), postMat);
-      p.position.set(x, 6.5, z); g.add(p);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), postMat);
-      ball.position.set(x, 13.3, z); g.add(ball);
-    }
-    if (checker) {
-      const banner = new THREE.Mesh(new THREE.PlaneGeometry(x2 - x1, 9),
-        new THREE.MeshBasicMaterial({ map: flagCanvas, side: THREE.DoubleSide }));
-      banner.position.set((x1 + x2) / 2, 10.6, z);
-      g.add(banner);
-    }
-    markers.add(g);
-  }
-  gate(START_Z, false);
-  gate(4000, true);
-  gate(FINISH_Z, true);
-
-  // ---------- recycle with the player ----------
-  let builtCenter = null;
-
-  function place(i, seed) { const r = hash2(i * 1.7 + seed, builtCenter * 0.13); return r; }
-
-  function rebuildProps(centerZ) {
-    builtCenter = centerZ;
-    const Z0 = centerZ - 500, Z1 = centerZ + 2300;
-
-    // ---- boulders: shore platforms, cliff feet, scattered on the moor ----
-    for (let i = 0; i < NB; i++) {
-      const r1 = place(i, 11), r2 = place(i, 37), r3 = place(i, 61), r4 = place(i, 83);
-      const z = Z0 + (Z1 - Z0) * ((i + r1 * 0.9) / NB);
-      const ca = cliffAmt(z), sx = shoreX(z);
-      let x;
-      if (r4 < 0.60) x = sx + (r2 < 0.62 ? -1 : 1) * (1.5 + r3 * 20);   // waterline platform
-      else if (r4 < 0.85) x = sx - 25 - r3 * 60;                        // cliff foot
-      else x = sx - 60 - r3 * 110;                                      // moor top
-      const y = groundMin(x, z);
-      const s = 0.6 + r2 * 2.4 + ca * 1.6;
-      dummy.position.set(x, y - s * 0.34 + s * 0.22, z);
-      dummy.rotation.set(r1 * 3, r2 * 6.28, r3 * 3);
-      dummy.scale.set(s * (0.85 + r1 * 0.5), s * (0.55 + r2 * 0.4), s * (0.85 + r3 * 0.5));
-      dummy.updateMatrix();
-      boulders.setMatrixAt(i, dummy.matrix);
-      if (r3 < 0.32) cInst.setRGB(0.58, 0.45, 0.44);          // pink granite
-      else if (r3 < 0.80) cInst.setRGB(0.38, 0.38, 0.39);      // grey granite
-      else cInst.setRGB(0.34, 0.26, 0.20);                     // sandstone slab
-      cInst.multiplyScalar(0.72 + r2 * 0.26);
-      boulders.setColorAt(i, cInst);
-    }
-
-    // ---- heather / gorse mats on the plateau ----
-    for (let i = 0; i < NS; i++) {
-      const r1 = place(i, 101), r2 = place(i, 103), r3 = place(i, 107), r4 = place(i, 127);
-      const z = Z0 + (Z1 - Z0) * ((i + r1 * 0.8) / NS);
-      const sx = shoreX(z);
-      const x = sx - 22 - r2 * 140;
-      const y = groundMin(x, z);
-      if (y < 2.2) { dummy.position.set(0, -999, 0); dummy.scale.setScalar(0.001); dummy.updateMatrix(); shrubs.setMatrixAt(i, dummy.matrix); continue; }
-      const s = 0.8 + r3 * 2.0;
-      dummy.position.set(x, y - s * 0.22 + s * 0.10, z);
-      dummy.rotation.set(r1 * 0.4, r2 * 6.28, 0);
-      dummy.scale.set(s, s * (0.20 + r4 * 0.22), s * (0.8 + r1 * 0.4));
-      dummy.updateMatrix();
-      shrubs.setMatrixAt(i, dummy.matrix);
-      if (r4 < 0.42) cInst.setRGB(0.34, 0.23, 0.42);           // bruyère
-      else if (r4 < 0.68) cInst.setRGB(0.68, 0.55, 0.19);      // ajoncs en fleur
-      else cInst.setRGB(0.24, 0.32, 0.16);                     // low scrub
-      shrubs.setColorAt(i, cInst);
-    }
-
-    // ---- wind-bent maritime pines ----
-    for (let i = 0; i < NT; i++) {
-      const r1 = place(i, 201), r2 = place(i, 203), r3 = place(i, 207), r4 = place(i, 211);
-      const z = Z0 + (Z1 - Z0) * ((i + r1 * 0.7) / NT);
-      const sx = shoreX(z);
-      const x = sx - 55 - r2 * 130;
-      const y = groundMin(x, z);
-      const skip = y < 6.5 || r3 < 0.34;
-      if (skip) {
-        dummy.position.set(0, -999, 0); dummy.scale.setScalar(0.001); dummy.updateMatrix();
-        trunks.setMatrixAt(i, dummy.matrix); crowns.setMatrixAt(i, dummy.matrix);
-        continue;
+  let bi = 0, si = 0;
+  COAST.forEach((line, li) => {
+    const side = (COAST_SIDE && COAST_SIDE[li]) || 1;
+    const n = line.length / 2;
+    for (let i = 0; i < n; i += 2) {
+      const x = line[i * 2], z = line[i * 2 + 1];
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+      const tx = line[i1 * 2] - line[i0 * 2], tz = line[i1 * 2 + 1] - line[i0 * 2 + 1];
+      const tl = Math.hypot(tx, tz) || 1;
+      const nx = side * tz / tl, nz = -side * tx / tl;
+      const beach = beachNear(x, z);
+      // boulders at the waterline
+      if (bi < 900 && beach < 0.5) {
+        const off = 2 + hash2(i * 3.1, z * 0.7) * 12;
+        const bx = x + nx * off + (hash2(z, i) - 0.5) * 6;
+        const bz = z + nz * off + (hash2(i, z) - 0.5) * 6;
+        const sc = 0.7 + hash2(bx, bz) * 2.4;
+        dummy.position.set(bx, terrainH(bx, bz) + sc * 0.3, bz);
+        dummy.scale.set(sc, sc * 0.75, sc);
+        dummy.rotation.set(hash2(bx, bz) * 3, hash2(bz, bx) * 6, 0);
+        dummy.updateMatrix();
+        boulders.setMatrixAt(bi, dummy.matrix);
+        c.setHSL(0.09, 0.06, 0.34 + hash2(bz, bx) * 0.18);
+        boulders.setColorAt(bi, c);
+        bi++;
       }
-      const hgt = 6 + r3 * 7;
-      const lean = 0.10 + r4 * 0.20;
-      dummy.position.set(x, y - 0.9 + hgt * 0.5, z);
-      dummy.rotation.set(0, r1 * 6.28, lean);
-      dummy.scale.set(0.85 + r2 * 0.5, hgt, 0.85 + r2 * 0.5);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      cInst.setRGB(0.26, 0.19, 0.13); trunks.setColorAt(i, cInst);
-      const cw = 2.2 + r4 * 2.2;
-      dummy.position.set(x - Math.sin(lean) * hgt * 0.55, y - 0.9 + hgt * 0.90, z);
-      dummy.rotation.set(0, r1 * 6.28, lean * 0.7);
-      dummy.scale.set(cw * 1.15, cw * 0.85, cw * 1.15);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-      const g2 = r2 * 0.20;
-      cInst.setRGB(0.11 + g2 * 0.3, 0.21 + g2 * 0.4, 0.11 + g2 * 0.2);
-      crowns.setColorAt(i, cInst);
-    }
-    for (const m of [boulders, shrubs, trunks, crowns]) {
-      m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true;
-    }
-
-    // ---- reefs + pinnacle stacks ----
-    while (reefGroup.children.length) { const c = reefGroup.children.pop(); reefGroup.remove(c); }
-    reefs.length = 0;
-    for (let z = Z0; z < Z1; z += 48) {
-      const r1 = hash2(z * 0.7, 3.3), r2 = hash2(z * 1.3, 9.1), r3 = hash2(z * 2.1, 5.7), r4 = hash2(z * 3.7, 1.9);
-      if (r1 < 0.44) continue;
-      const g = new THREE.Group();
-      const cx = shoreX(z) + 48 + r3 * 170;
-      const baseR = 4 + r2 * 9;
-      const n = 2 + Math.floor(r2 * 4);
-      for (let i = 0; i < n; i++) {
-        const rr = baseR * (0.45 + hash2(z + i * 7.7, 1.1) * 0.75);
-        const m = new THREE.Mesh(new THREE.DodecahedronGeometry(rr, 0), reefMat);
-        m.position.set((hash2(z + i, 2) - 0.5) * baseR * 1.5,
-                       rr * 0.75 + hash2(z + i, 3) * baseR * 0.7,
-                       (hash2(z + i, 4) - 0.5) * baseR * 1.5);
-        m.rotation.set(hash2(z + i, 5) * 3, hash2(z + i, 6) * 6, hash2(z + i, 7) * 3);
-        g.add(m);
+      // scrub on the slope behind
+      if (si < 2400 && beach < 0.75) {
+        const off = 14 + hash2(i * 1.7, z * 0.3) * 120;
+        const sx2 = x + nx * off + (hash2(z * 0.5, i) - 0.5) * 22;
+        const sz2 = z + nz * off + (hash2(i * 0.5, z) - 0.5) * 22;
+        const h = terrainH(sx2, sz2);
+        if (h > 2.2) {
+          const sc = 0.5 + hash2(sx2, sz2) * 1.5;
+          dummy.position.set(sx2, h + sc * 0.22, sz2);
+          dummy.scale.set(sc * 1.5, sc * 0.55, sc * 1.5);
+          dummy.rotation.set(0, hash2(sz2, sx2) * 6, 0);
+          dummy.updateMatrix();
+          shrubs.setMatrixAt(si, dummy.matrix);
+          const purple = hash2(sx2 * 0.3, sz2 * 0.3) > 0.55;
+          c.setHSL(purple ? 0.78 : 0.13, purple ? 0.22 : 0.42, purple ? 0.30 : 0.30);
+          shrubs.setColorAt(si, c);
+          si++;
+        }
       }
-      // occasional tall stack (Tas de Pois)
-      if (r4 > 0.80) {
-        const sh = baseR * (2.4 + r1 * 1.6);
-        const stack = new THREE.Mesh(new THREE.CylinderGeometry(baseR * 0.32, baseR * 0.68, sh, 7), stackMat);
-        stack.position.set((hash2(z, 8) - 0.5) * baseR, sh * 0.5 - baseR * 0.5, (hash2(z, 9) - 0.5) * baseR);
-        stack.rotation.y = hash2(z, 10) * 3;
-        g.add(stack);
-      }
-      g.position.set(cx, -baseR * 0.85, z);
-      reefGroup.add(g);
-      reefs.push({ x: cx, z, r: baseR * 1.15 });
-      if (baseR > 8.5) reefs.push({ x: cx + baseR * 1.5, z: z + baseR * 1.1, r: baseR * 0.7 });
     }
-  }
-  rebuildProps(600);
+  });
+  boulders.count = bi;
+  shrubs.count = si;
+  boulders.instanceMatrix.needsUpdate = true;
+  shrubs.instanceMatrix.needsUpdate = true;
 
+  // ---------- landmarks
+  makeLandmarks(scene);
+  const surfMat = surf.material;
   return {
-    mesh, mat, reefs, landmarks, markers,
-    update(t, playerZ, dt) {
-      mat.uniforms.uTime.value = t;
-      const snapped = Math.round(playerZ / 10) * 10;
-      const oz = snapped - 400;
-      mat.uniforms.uOrigin.value.set(CX, oz);
-      mesh.position.set(CX, 0, oz);
-      mesh.updateMatrixWorld();
-      if (builtCenter === null || Math.abs(playerZ - builtCenter) > 450) rebuildProps(playerZ);
+    land, surf, reefs: [],
+    update(t) {
+      // the white water breathes with the sets, no per-frame geometry work
+      surfMat.opacity = 0.26 + 0.16 * (0.5 + 0.5 * Math.sin(t * 0.7));
     },
-    shoreAt: shoreX, cliffA: cliffAmt, heightAt: terrainH,
   };
+}
+
+// ---------------------------------------------------------------- landmarks
+function makeLandmarks(scene) {
+  const stone = new THREE.MeshLambertMaterial({ color: 0x9a9a94, flatShading: true });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x3b3f42, flatShading: true });
+  const white = new THREE.MeshLambertMaterial({ color: 0xe8e6df, flatShading: true });
+  const red = new THREE.MeshLambertMaterial({ color: 0xa8402f, flatShading: true });
+  const steel = new THREE.MeshLambertMaterial({ color: 0x8f9aa2, flatShading: true });
+  const conc = new THREE.MeshLambertMaterial({ color: 0xb3b0a6, flatShading: true });
+
+  // Phare du Petit Minou: white squat tower, black gallery, red lantern
+  if (LIGHTHOUSE.length) {
+    const [lx, lz] = LIGHTHOUSE;
+    const g = new THREE.Group();
+    const base = groundMin(lx, lz);
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.5, 18, 10), white);
+    tower.position.y = 9;
+    const gallery = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 1.1, 10), dark);
+    gallery.position.y = 18.4;
+    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.0, 2.6, 8), red);
+    lamp.position.y = 20.2;
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(2.1, 1.6, 8), dark);
+    cap.position.y = 22.2;
+    const house = new THREE.Mesh(new THREE.BoxGeometry(7, 4, 5.5), white);
+    house.position.set(6.5, 2, 1);
+    g.add(tower, gallery, lamp, cap, house);
+    g.position.set(lx, Math.max(base, 1) - 0.4, lz);
+    scene.add(g);
+  }
+
+  // Pont de Recouvrance: lifting bridge, two stone piers + steel deck
+  if (BRIDGE.length >= 4) {
+    const ax = BRIDGE[0], az = BRIDGE[1], bx = BRIDGE[2], bz = BRIDGE[3];
+    const L = Math.hypot(bx - ax, bz - az);
+    const ang = Math.atan2(bx - ax, bz - az);
+    const g = new THREE.Group();
+    g.position.set((ax + bx) / 2, 7, (az + bz) / 2);
+    g.rotation.y = ang;
+    const pier = new THREE.BoxGeometry(6, 16, 9);
+    const p1 = new THREE.Mesh(pier, stone); p1.position.set(-L * 0.28, 0, 0);
+    const p2 = new THREE.Mesh(pier, stone); p2.position.set(L * 0.28, 0, 0);
+    const towerH = 26;
+    const t1 = new THREE.Mesh(new THREE.BoxGeometry(4.5, towerH, 5), steel);
+    t1.position.set(-L * 0.28, towerH / 2, 0);
+    const t2 = new THREE.Mesh(new THREE.BoxGeometry(4.5, towerH, 5), steel);
+    t2.position.set(L * 0.28, towerH / 2, 0);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(L, 1.6, 11), conc);
+    deck.position.y = 0;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(L * 0.62, 1.4, 4), steel);
+    top.position.y = towerH;
+    g.add(p1, p2, t1, t2, deck, top);
+    scene.add(g);
+  }
+
+  // marina and harbour furniture: every pier polygon becomes a low concrete arm
+  for (const line of PIERS) {
+    if (line.length < 4) continue;
+    const n = line.length / 2;
+    for (let i = 0; i < n - 1; i++) {
+      const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 8 || L > 900) continue;
+      const ang = Math.atan2(bx - ax, bz - az);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(6, 1.4, L), conc);
+      arm.position.set((ax + bx) / 2, 1.1, (az + bz) / 2);
+      arm.rotation.y = ang;
+      arm.frustumCulled = false;
+      scene.add(arm);
+    }
+  }
+
+  // Moulin Blanc sands: a ribbon inside the surveyed beach polygon
+  if (BEACH.length >= 6) {
+    const pts = [];
+    for (let i = 0; i < BEACH.length; i += 2) pts.push([BEACH[i], BEACH[i + 1]]);
+    let cx = 0, cz = 0;
+    for (const p of pts) { cx += p[0]; cz += p[1]; }
+    cx /= pts.length; cz /= pts.length;
+    const pos = [], idx = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      pos.push(p[0], 0.55, p[1]);
+      pos.push(cx, 0.55, cz);
+    }
+    for (let i = 0; i < pts.length - 1; i++) idx.push(i * 2, i * 2 + 2, i * 2 + 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const sand = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0xdccba4 }));
+    sand.frustumCulled = false;
+    scene.add(sand);
+  }
 }
