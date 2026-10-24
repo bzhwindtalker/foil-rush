@@ -19,7 +19,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.send_response(204); self.end_headers()
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(CRT, KEY)
-httpd = http.server.HTTPServer(('0.0.0.0', PORT), H)
+# threaded: a TLS handshake must not block the parallel asset requests
+httpd = http.server.ThreadingHTTPServer(('0.0.0.0', PORT), H)
 httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
 print(f'HTTPS serving on 0.0.0.0:{PORT}', flush=True)
 httpd.serve_forever()

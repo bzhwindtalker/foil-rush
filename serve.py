@@ -19,6 +19,7 @@ class H(http.server.SimpleHTTPRequestHandler):
             f.write(__import__("time").strftime("%H:%M:%S ").encode() + body + b"\n")
         self.send_response(204); self.end_headers()
 socketserver.TCPServer.allow_reuse_address = True
-with socketserver.TCPServer(("0.0.0.0", PORT), H) as httpd:
+# threaded: the phone opens several parallel requests (three.module.js is 1.2 MB)
+with http.server.ThreadingHTTPServer(("0.0.0.0", PORT), H) as httpd:
     print(f"serving on {PORT}", flush=True)
     httpd.serve_forever()
