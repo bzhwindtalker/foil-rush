@@ -386,24 +386,40 @@ export class Game {
     return out;
   }
 
+  // ---------------------------------------------------------------- diag
+  report(msg) {
+    try {
+      const s = String(msg).slice(0, 900);
+      console.log('[fr]', s);
+      if (navigator.sendBeacon) navigator.sendBeacon('/report', s);
+      else fetch('/report', { method: 'POST', body: s, keepalive: true });
+    } catch (e) { /* diagnostics must never break the game */ }
+  }
+
   // ---------------------------------------------------------------- input
   bindUI() {
-    const paddleBtn = document.getElementById('paddle');
-    paddleBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); this.paddleStroke(); });
-    document.getElementById('startbtn').addEventListener('click', () => this.startRace());
-    document.getElementById('endbtn').addEventListener('click', () => this.reset(true));
-    const pumpBtn = document.getElementById('pump');
-    if (pumpBtn) pumpBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); this.pumpStroke(); });
-    const invBtn = document.getElementById('invert');
-    if (invBtn) invBtn.addEventListener('click', () => {
+    // One missing id must not kill the wiring of every control after it:
+    // report it and keep going.
+    const on = (id, ev, fn) => {
+      const el = document.getElementById(id);
+      if (!el) { this.report('wiring: #' + id + ' missing'); return null; }
+      el.addEventListener(ev, (e) => {
+        try { fn(e); }
+        catch (err) { this.report('handler ' + id + '/' + ev + ': ' + ((err && err.stack) || err)); }
+      });
+      return el;
+    };
+    on('paddle', 'pointerdown', (e) => { e.preventDefault(); this.paddleStroke(); });
+    on('startbtn', 'click', () => this.startRace());
+    on('endbtn', 'click', () => this.reset(true));
+    on('pump', 'pointerdown', (e) => { e.preventDefault(); this.pumpStroke(); });
+    const invBtn = on('invert', 'click', () => {
       this.invertCtrl = !this.invertCtrl;
       invBtn.classList.toggle('on', this.invertCtrl);
       this.flash(this.invertCtrl ? 'CONTROLS INVERTED' : 'CONTROLS DIRECT', 1.2);
     });
-    const camBtn = document.getElementById('cam');
-    if (camBtn) camBtn.addEventListener('click', () => this.cycleCam());
-    const lvlBtn = document.getElementById('level');
-    if (lvlBtn) lvlBtn.addEventListener('click', () => this.calibrateIMU(true));
+    on('cam', 'click', () => this.cycleCam());
+    on('level', 'click', () => this.calibrateIMU(true));
     document.querySelectorAll('[data-course]').forEach(el => el.addEventListener('click', () => {
       document.querySelectorAll('[data-course]').forEach(o => o.classList.remove('on'));
       el.classList.add('on');

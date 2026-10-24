@@ -57,7 +57,7 @@
 
   /* toggles */
   #toggles{position:absolute;top:max(14px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));
-    left:auto;display:flex;gap:7px;pointer-events:auto}
+    left:auto;display:flex;gap:7px;pointer-events:auto;z-index:6}
   .pill{font-family:inherit;font-size:10px;font-weight:800;letter-spacing:1.6px;padding:7px 11px;border-radius:999px;
     border:1.5px solid rgba(255,255,255,.3);background:rgba(6,20,32,.6);color:#cfe0ec;cursor:pointer}
   .pill.on{background:#ffd23f;color:#161616;border-color:#fff}
@@ -245,6 +245,25 @@
   </div>
 </div>
 
+<script>
+/* field diagnostics: every tap and every JS error goes to /report (client.log) */
+(function () {
+  const post = (m) => { try {
+    const s = String(m).slice(0, 900);
+    if (navigator.sendBeacon) navigator.sendBeacon('/report', s);
+    else fetch('/report', { method: 'POST', body: s, keepalive: true });
+  } catch (e) {} };
+  const tag = (el) => !el ? 'none' : (el.tagName + (el.id ? '#' + el.id : '') +
+    (typeof el.className === 'string' && el.className ? '.' + el.className.trim().replace(/\s+/g, '.') : ''));
+  addEventListener('pointerdown', (ev) => {
+    const t = document.elementFromPoint(ev.clientX, ev.clientY);
+    post('tap ' + tag(ev.target) + ' hit ' + tag(t) + ' @' + Math.round(ev.clientX) + ',' +
+         Math.round(ev.clientY) + ' vp ' + innerWidth + 'x' + innerHeight + ' dpr ' + (devicePixelRatio || 1));
+  }, true);
+  addEventListener('error', (e) => post('js-error ' + (e.message || '') + ' @' + (e.filename || '') + ':' + (e.lineno || 0)));
+  addEventListener('unhandledrejection', (e) => post('js-reject ' + ((e.reason && e.reason.message) || e.reason)));
+})();
+</script>
 <script type="module">
 import * as THREE from './three.module.js';
 import { Game } from './app.js';
