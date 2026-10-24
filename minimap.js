@@ -1,11 +1,21 @@
 // minimap.js — the course on the surveyed coastline: goulet, rade, Moulin Blanc.
 //
 // Vertical strip map, start at the bottom, finish at the top, one scale for both
-// axes so the shapes are true. Coast in steel blue, the course dashed amber, the
-// landmarks marked, the rider a heading arrow.
-import { COAST, TRACK, LANDMARKS, FINISH_Z, BRIDGE, BEACH, PIERS } from './geo.js';
+// axes so the shapes are true. Water and land are two solid colours, not two
+// strokes: land is filled from the surveyed shore inland, so the channel reads
+// at a glance on a 60 px wide phone widget.
+import { COAST, COAST_SIDE, TRACK, LANDMARKS, MASK, FINISH_Z, BRIDGE, BEACH, PIERS } from './geo.js';
 
 const PAD = 6;
+const COL = {
+  water: '#0a2a3d',
+  land: '#6f8f63',
+  coast: '#dff2f8',
+  harbour: '#cfd8c8',
+  route: '#ffd23f',
+  rider: '#7ef0b0',
+  sand: '#e6d3a6',
+};
 
 export function makeMinimap(canvas) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -16,7 +26,7 @@ export function makeMinimap(canvas) {
   const g = canvas.getContext('2d');
   g.scale(dpr, dpr);
 
-  // one scale for x and z: the course is 20 km, the map is ~140 px tall
+  // one scale for x and z: the course is 21 km, the map is ~130 px tall
   const s = (ch - PAD * 2) / FINISH_Z;
   let minX = Infinity, maxX = -Infinity;
   for (const line of COAST) {
@@ -29,8 +39,34 @@ export function makeMinimap(canvas) {
   const X = (x) => cw / 2 + (x - cx) * s;
   const Y = (z) => ch - PAD - z * s;
 
-  // pre-digest the geometry once
-  const coast = COAST.map((l) => {
+  // ---- land: a baked raster mask (192 x 384) from the same land test the
+  // physics uses. Solid colour, so water and land never look alike.
+  const landCanvas = (() => {
+    if (!MASK) return null;
+    const bin = atob(MASK.bits);
+    const c = document.createElement('canvas');
+    c.width = MASK.w; c.height = MASK.h;
+    const cg = c.getContext('2d');
+    const img = cg.createImageData(MASK.w, MASK.h);
+    const rgb = [0x6f, 0x8f, 0x63];
+    for (let j = 0; j < MASK.h; j++) {
+      for (let i = 0; i < MASK.w; i++) {
+        const k = j * MASK.w + i;
+        const on = (bin.charCodeAt(k >> 3) >> (7 - (k & 7))) & 1;
+        const o = k * 4;
+        img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
+        img.data[o + 3] = on ? 255 : 0;
+      }
+    }
+    cg.putImageData(img, 0, 0);
+    return c;
+  })();
+  const maskDest = MASK ? [
+    X(MASK.x0), Y(MASK.z0 + MASK.h * MASK.dz),
+    (MASK.w * MASK.dx) * s, (MASK.h * MASK.dz) * s,
+  ] : null;
+
+  const coastPaths = COAST.map((l) => {
     const p = new Path2D();
     for (let i = 0; i < l.length; i += 2) {
       if (i === 0) p.moveTo(X(l[i]), Y(l[i + 1]));
@@ -38,6 +74,7 @@ export function makeMinimap(canvas) {
     }
     return p;
   });
+
   const course = new Path2D();
   for (let i = 0; i < TRACK.length; i++) {
     const [x, z] = TRACK[i];
@@ -53,14 +90,15 @@ export function makeMinimap(canvas) {
     return p;
   });
   const bridge = BRIDGE.length >= 4 ? [X(BRIDGE[0]), Y(BRIDGE[1]), X(BRIDGE[2]), Y(BRIDGE[3])] : null;
-  const beach = BEACH.length >= 4 ? (() => {
+  let beach = null;
+  if (BEACH.length >= 4) {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (let i = 0; i < BEACH.length; i += 2) {
       x0 = Math.min(x0, BEACH[i]); x1 = Math.max(x1, BEACH[i]);
       z0 = Math.min(z0, BEACH[i + 1]); z1 = Math.max(z1, BEACH[i + 1]);
     }
-    return [X((x0 + x1) / 2), Y((z0 + z1) / 2)];
-  })() : null;
+    beach = [X((x0 + x1) / 2), Y((z0 + z1) / 2)];
+  }
 
   let lastX = 1e9, lastZ = 1e9, lastT = -9;
 
@@ -69,42 +107,47 @@ export function makeMinimap(canvas) {
       if (Math.abs(x - lastX) < 3 && Math.abs(z - lastZ) < 3 && t - lastT < 0.3) return;
       lastX = x; lastZ = z; lastT = t;
 
-      g.clearRect(0, 0, cw, ch);
-      // sea
-      g.fillStyle = 'rgba(6,22,34,0.62)';
+      // ---- water
+      g.fillStyle = COL.water;
       g.fillRect(0, 0, cw, ch);
-      // land: draw the coast line, then a translucent band on the land side
-      g.lineWidth = 1.1;
-      g.strokeStyle = 'rgba(150,196,214,0.85)';
-      for (const p of coast) g.stroke(p);
-      g.lineWidth = 2.6;
-      g.strokeStyle = 'rgba(120,150,130,0.35)';
-      for (const p of coast) g.stroke(p);
-      // harbour arms
+
+      // ---- land
+      if (landCanvas) {
+        g.imageSmoothingEnabled = true;
+        g.drawImage(landCanvas, maskDest[0], maskDest[1], maskDest[2], maskDest[3]);
+      }
+
+      // ---- shoreline: a dark edge under a bright line, so the boundary
+      // reads against both the green and the blue
+      g.lineWidth = 2.2;
+      g.strokeStyle = 'rgba(2,14,22,0.45)';
+      for (const p of coastPaths) g.stroke(p);
       g.lineWidth = 1;
-      g.strokeStyle = 'rgba(190,214,226,0.55)';
+      g.strokeStyle = COL.coast;
+      for (const p of coastPaths) g.stroke(p);
+
+      // ---- harbour furniture
+      g.lineWidth = 0.9;
+      g.strokeStyle = COL.harbour;
       for (const p of pierPaths) g.stroke(p);
-      // the course
-      g.lineWidth = 1.4;
-      g.setLineDash([3, 3]);
-      g.strokeStyle = 'rgba(255,210,63,0.75)';
+
+      // ---- the course
+      g.lineWidth = 1.5;
+      g.setLineDash([3, 2.6]);
+      g.strokeStyle = COL.route;
       g.stroke(course);
       g.setLineDash([]);
 
-      // finish line and start dot
       const fz = course_end || FINISH_Z;
-      g.strokeStyle = '#ffd23f';
+      const fx = X(TRACK[TRACK.length - 1][0]);
+      g.strokeStyle = COL.route;
       g.lineWidth = 2;
       g.beginPath();
-      const fx = X(TRACK[TRACK.length - 1][0]);
       g.moveTo(fx - 7, Y(fz)); g.lineTo(fx + 7, Y(fz));
       g.stroke();
-      g.fillStyle = 'rgba(255,210,63,0.75)';
-      g.beginPath(); g.arc(X(TRACK[0][0]), Y(0), 2.2, 0, 6.283); g.fill();
 
-      // landmarks
       if (beach) {
-        g.fillStyle = '#dccba4';
+        g.fillStyle = COL.sand;
         g.beginPath(); g.arc(beach[0], beach[1], 2.6, 0, 6.283); g.fill();
       }
       if (bridge) {
@@ -120,28 +163,27 @@ export function makeMinimap(canvas) {
         g.beginPath(); g.arc(X(m.x), Y(m.z), 1.1, 0, 6.283); g.fill();
       }
 
-      // rider: a heading arrow
+      // ---- rider
       const px = X(x), py = Y(z);
       g.save();
       g.translate(px, py);
       g.rotate(-heading);
-      g.fillStyle = '#7ef0b0';
+      g.fillStyle = COL.rider;
+      g.strokeStyle = 'rgba(4,20,30,0.85)';
+      g.lineWidth = 0.8;
       g.beginPath();
-      g.moveTo(0, -5.2); g.lineTo(3.6, 4.2); g.lineTo(0, 2.2); g.lineTo(-3.6, 4.2);
-      g.closePath(); g.fill();
+      g.moveTo(0, -5.4); g.lineTo(3.8, 4.4); g.lineTo(0, 2.2); g.lineTo(-3.8, 4.4);
+      g.closePath(); g.fill(); g.stroke();
       g.restore();
-      g.strokeStyle = 'rgba(126,240,176,0.45)';
-      g.lineWidth = 1;
-      g.beginPath(); g.arc(px, py, 6.5, 0, 6.283); g.stroke();
 
-      // scale bar: 2 km
+      // ---- scale bar: 2 km
       const bar = 2000 * s;
-      g.strokeStyle = 'rgba(255,255,255,0.55)';
+      g.strokeStyle = 'rgba(255,255,255,0.6)';
       g.lineWidth = 1;
       g.beginPath();
       g.moveTo(PAD, ch - 4); g.lineTo(PAD + bar, ch - 4);
       g.stroke();
-      g.fillStyle = 'rgba(255,255,255,0.55)';
+      g.fillStyle = 'rgba(255,255,255,0.6)';
       g.font = '7px system-ui,sans-serif';
       g.fillText('2 km', PAD + bar + 3, ch - 2);
     },
