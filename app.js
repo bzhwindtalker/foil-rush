@@ -99,6 +99,10 @@ export class Game {
     this.invertCtrl = false;   // natural: bank right -> turn right
     this.camMode = 1;          // 0 CHASE (dead astern) · 1 DRONE (3/4 rear) · 2 FRONT
     this.camNames = ['CHASE', 'DRONE', 'FRONT'];
+    // the pills must show the state a new run starts with, not the last run
+    const cb = document.getElementById('cam'), ib = document.getElementById('invert');
+    if (cb) cb.textContent = 'CAM: ' + this.camNames[this.camMode];
+    if (ib) ib.classList.toggle('on', this.invertCtrl);
     this.imuZero = null; this.imuLP = null; this.imuSeen = 0; this.imu = false;
     this.bump = 0; this.pearls = 0;
     this.strokeCd = 0; this.strokePhase = 1; this.strokeIntervals = [];
@@ -426,12 +430,7 @@ export class Game {
     on('startbtn', 'click', () => this.startRace());
     on('endbtn', 'click', () => this.reset(true));
     on('pump', 'pointerdown', (e) => { e.preventDefault(); this.pumpStroke(); });
-    onTap('invert', () => {
-      this.invertCtrl = !this.invertCtrl;
-      const b = document.getElementById('invert');
-      if (b) b.classList.toggle('on', this.invertCtrl);
-      this.flash(this.invertCtrl ? 'CONTROLS INVERTED' : 'CONTROLS DIRECT', 1.2);
-    });
+    onTap('invert', () => this.toggleInvert());
     onTap('cam', () => this.cycleCam());
     onTap('level', () => this.calibrateIMU(true));
     document.querySelectorAll('[data-course]').forEach(el => el.addEventListener('click', () => {
@@ -494,11 +493,7 @@ export class Game {
       if (e.key === 'ArrowRight' || e.key === 'd') this.keyR = true;
       if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); this.paddleStroke(); }
       if (e.key === 'p' || e.key === 'P' || e.key === 'Shift') { e.preventDefault(); this.pumpStroke(); }
-      if (e.key === 'i' || e.key === 'I') {
-        this.invertCtrl = !this.invertCtrl;
-        const b = document.getElementById('invert'); if (b) b.classList.toggle('on', this.invertCtrl);
-        this.flash(this.invertCtrl ? 'CONTROLS INVERTED' : 'CONTROLS DIRECT', 1.0);
-      }
+      if (e.key === 'i' || e.key === 'I') this.toggleInvert();
       if (e.key === 'c' || e.key === 'C') this.calibrateIMU(true);
       if (e.key === 'v' || e.key === 'V') this.cycleCam();
       if (e.key === 'Escape') this.paused = !this.paused;
@@ -544,6 +539,10 @@ export class Game {
     this.invertCtrl = false;   // natural: bank right -> turn right
     this.camMode = 1;          // 0 CHASE (dead astern) · 1 DRONE (3/4 rear) · 2 FRONT
     this.camNames = ['CHASE', 'DRONE', 'FRONT'];
+    // the pills must show the state a new run starts with, not the last run
+    const cb = document.getElementById('cam'), ib = document.getElementById('invert');
+    if (cb) cb.textContent = 'CAM: ' + this.camNames[this.camMode];
+    if (ib) ib.classList.toggle('on', this.invertCtrl);
     this.imuZero = null; this.imuLP = null; this.imuSeen = 0; this.imu = false;
     this.bump = 0; this.pearls = 0;
     this.cardio = CARDIO_MAX; this.gassed = false;
@@ -653,7 +652,8 @@ export class Game {
     this.camMode = (this.camMode + 1) % 3;
     const b = document.getElementById('cam');
     if (b) b.textContent = 'CAM: ' + this.camNames[this.camMode];
-    this.flash('CAMERA — ' + this.camNames[this.camMode], 0.9);
+    this.flash('CAMERA — ' + this.camNames[this.camMode] +
+      (this.camMirror() < 0 ? ' · STEERING MIRRORED' : ''), 1.1);
     this.snapCamera();
   }
 
@@ -663,6 +663,20 @@ export class Game {
     this.cam.position.copy(t.pos);
     this.cam.lookAt(t.look);
     this.cam.updateProjectionMatrix();
+  }
+
+  // INVERT is the player's own preference. The FRONT camera looks back down the
+  // track, so its screen is mirrored: a bank to the right must still move the
+  // rider right ON SCREEN. The camera sets the base sign, INVERT flips it.
+  camMirror() { return this.camMode === 2 ? -1 : 1; }
+  controlSign() { return this.camMirror() * (this.invertCtrl ? -1 : 1); }
+
+  toggleInvert() {
+    this.invertCtrl = !this.invertCtrl;
+    const b = document.getElementById('invert');
+    if (b) b.classList.toggle('on', this.invertCtrl);
+    this.flash(this.invertCtrl ? 'CONTROLS INVERTED' : 'CONTROLS DIRECT', 1.2);
+    return this.invertCtrl;
   }
 
   forward() { return new THREE.Vector3(Math.sin(this.heading), 0, Math.cos(this.heading)); }
@@ -830,7 +844,7 @@ export class Game {
     this.steerTarget = this.keyL ? -1 : this.keyR ? 1 : this.steerTarget;
     this.steer += (this.steerTarget - this.steer) * (1 - Math.exp(-15.0 * dt));
     let steer = THREE.MathUtils.clamp(this.steer + this.touchSteer, -1, 1);
-    if (this.invertCtrl) steer = -steer;
+    steer *= this.controlSign();          // camera mirror + INVERT
     const vNow = this.vel.length();
     const sf = Math.min(1, vNow / 6.0);                 // instability ramps with speed
     const rAuth = ROLL_GAIN * (0.30 + 0.70 * Math.min(1, vNow / 3.2));
@@ -1147,7 +1161,7 @@ export class Game {
       phase: Math.min(1, this.strokePhase / 1.0),
       airborne: !this.inWater,
       speed: this.vel.length(),
-      steer: this.steer + this.touchSteer,
+      steer: (this.steer + this.touchSteer) * this.controlSign(),
       pitch: this.pitch + this.pitchBal * 0.5,
       switch_sides: this.lastStrokeSide > 0,
     });
