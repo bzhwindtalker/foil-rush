@@ -6,7 +6,7 @@
 //   * bank-to-turn from the tilted lift vector, wind drag from astern
 //   * ride-height spring on a lift/drag balance; breach + stall states
 import * as THREE from './three.module.js';
-import { sampleWaves, setScale, WP } from './waves.js';
+import { sampleWaves, setScale } from './waves.js';
 import { makeSky, SUN_DIR } from './sky.js';
 import { makeOcean } from './ocean.js';
 import { makeCoast, shoreX, terrainH, FINISH_Z } from './coast.js';
@@ -409,17 +409,31 @@ export class Game {
       });
       return el;
     };
+    // A phone fires pointerdown and, if nothing cancels it, click as well.
+    // Bind both and keep only the first: a control must work on touch, on
+    // mouse and on the keyboard, and must never toggle twice.
+    const onTap = (id, fn) => {
+      let last = -1e9;
+      const once = (e) => {
+        const n = performance.now();
+        if (n - last < 450) { e.preventDefault && e.preventDefault(); return; }
+        last = n; fn(e);
+      };
+      on(id, 'pointerdown', once); on(id, 'click', once);
+    };
+    const paddleBtn = document.getElementById('paddle');
     on('paddle', 'pointerdown', (e) => { e.preventDefault(); this.paddleStroke(); });
     on('startbtn', 'click', () => this.startRace());
     on('endbtn', 'click', () => this.reset(true));
     on('pump', 'pointerdown', (e) => { e.preventDefault(); this.pumpStroke(); });
-    const invBtn = on('invert', 'click', () => {
+    onTap('invert', () => {
       this.invertCtrl = !this.invertCtrl;
-      invBtn.classList.toggle('on', this.invertCtrl);
+      const b = document.getElementById('invert');
+      if (b) b.classList.toggle('on', this.invertCtrl);
       this.flash(this.invertCtrl ? 'CONTROLS INVERTED' : 'CONTROLS DIRECT', 1.2);
     });
-    on('cam', 'click', () => this.cycleCam());
-    on('level', 'click', () => this.calibrateIMU(true));
+    onTap('cam', () => this.cycleCam());
+    onTap('level', () => this.calibrateIMU(true));
     document.querySelectorAll('[data-course]').forEach(el => el.addEventListener('click', () => {
       document.querySelectorAll('[data-course]').forEach(o => o.classList.remove('on'));
       el.classList.add('on');
@@ -626,7 +640,8 @@ export class Game {
     const dd = document.getElementById('bumpdist');
     if (dd) {
       const cw = this.crestWindow();
-      dd.textContent = cw.good ? 'CREST NOW — PADDLE' : '190 m';
+      dd.textContent = cw.good ? 'CREST NOW — PADDLE'
+        : (cw.lead < 2.2 ? 'CREST IN ' + cw.lead.toFixed(1) + ' S' : 'WAIT FOR THE SWELL');
       dd.style.color = cw.good ? '#7ef0b0' : 'rgba(255,255,255,0.6)';
     }
   }
@@ -713,14 +728,49 @@ export class Game {
   }
   waveSurf() { return sampleWaves(this.pos.x, this.pos.z, this.t, setScale(this.t)); }
 
-  // Where the rider sits on the dominant swell. The crest of wave n is at
-  // sin(phase)=1, so a bubble of rising water just short of the crest is
-  // "sin high and cos positive" — that is the moment to plant the paddle.
+  // When does the crest reach the rider? Sample the LOCAL surface ahead along
+  // the rider's track and find the next moment it stops rising. Wave 0 alone
+  // is not the answer: the eight components interfere, so the crest the player
+  // sees is often a quarter period away from the analytic sin(phase)=1 point.
+  // The window therefore follows the surface, and it closes at the crest, so a
+  // stroke lands BEFORE the crest and never after it.
   crestWindow() {
-    const w = WP[0];
-    const ph = w.k * (this.pos.z - w.c * this.t) + w.phase;
-    const s = Math.sin(ph), c = Math.cos(ph);
-    return { s, c, good: c > 0.30 && s > 0.30, steep: c > 0.70 && s > 0.55 };
+    if (this._cwAt === this.t) return this._cw;
+    const v = Math.hypot(this.vel.x, this.vel.z);
+    const fw = this.forward();
+    const dt = 0.05, N = 110;   // 5.5 s: one full swell period plus margin
+    const y = new Array(N + 1);
+    for (let k = 0; k <= N; k++) {
+      y[k] = sampleWaves(this.pos.x + fw.x * v * dt * k, this.pos.z + fw.z * v * dt * k,
+                         this.t + dt * k, setScale(this.t + dt * k)).y;
+    }
+    // smooth 0.35 s: the 3.9 m chop peaks every 0.25 s, the swell is what counts
+    const sm = new Array(N + 1);
+    let mx = -1e9;
+    for (let i = 0; i <= N; i++) {
+      let s = 0, c = 0;
+      for (let j = Math.max(0, i - 3); j <= Math.min(N, i + 3); j++) { s += y[j]; c++; }
+      sm[i] = s / c;
+      if (sm[i] > mx) mx = sm[i];
+    }
+    let lead = Infinity, found = false;
+    for (let i = 1; i < N; i++) {
+      if (sm[i] > sm[i - 1] && sm[i] >= sm[i + 1] && sm[i] > 0.55 * mx) {   // dominant crest
+        const curv = (sm[i - 1] - 2 * sm[i] + sm[i + 1]) || -1e-6;
+        const off = Math.max(-0.5, Math.min(0.5, (sm[i - 1] - sm[i + 1]) / (2 * curv)));
+        lead = Math.max(0, (i + off) * dt);
+        found = true;
+        break;
+      }
+    }
+    const cw = {
+      lead,                                    // seconds until the crest arrives
+      rising: y[1] > y[0],
+      good: found && lead > 0.04 && lead < 0.62,     // plant in the last 0.6 s
+      steep: found && lead > 0.04 && lead < 0.30,    // the money moment
+    };
+    this._cwAt = this.t; this._cw = cw;
+    return cw;
   }
 
   // Pumping is the real downwind-foil motor: it drives the board down, the foil
@@ -745,6 +795,10 @@ export class Game {
 
     if (this.inWater) {
       // pumping on the surface shoves you along but will NOT put you on the foil
+      if (this.t - (this._lastPumpHint || -9) > 6) {
+        this._lastPumpHint = this.t;
+        this.flash('PUMP LIFTS THE FOIL — PADDLE UP TO IT FIRST', 1.2);
+      }
       this.vel.addScaledVector(this.forward(), (PUMP_F * 0.5 / MASS) * 0.28 * rhythm * stam);
       this.emitSpray(this.pos.x, this.waveSurf().y + 0.15, this.pos.z, 5, 1.8, 1.4, 0.26);
       this.audio.pump(0.22, rhythm);
