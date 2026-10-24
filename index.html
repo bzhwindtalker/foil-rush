@@ -16,7 +16,7 @@
   #c{position:absolute;inset:0}
 
   /* ---------- HUD ---------- */
-  .hud{position:absolute;pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.65)}
+  .hud{position:absolute;pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.65);z-index:4}
   #speedbox{top:max(14px,env(safe-area-inset-top));left:16px;display:flex;align-items:center;gap:12px}
   #gauge{width:78px;height:78px;position:relative;flex:0 0 auto}
   #gauge svg{position:absolute;inset:0;overflow:visible}
@@ -120,7 +120,7 @@
   #end{display:none}
   #endstats{color:#d5e4ef;font-size:14px;line-height:1.95;letter-spacing:1.2px;margin:20px 0 26px}
   #endstats b{color:#8fd6ff;letter-spacing:3px}
-  .credit{position:absolute;bottom:12px;font-size:10px;letter-spacing:1.8px;opacity:.42;z-index:2}
+  .credit{position:absolute;bottom:12px;font-size:10px;letter-spacing:1.8px;opacity:.42;z-index:2;pointer-events:none}
   @media (max-width:560px){
     .brief{grid-template-columns:1fr;font-size:12px}
     #gauge{width:62px;height:62px}#knNeedle{transform-origin:31px 31px}

@@ -1,0 +1,8 @@
+node_modules/
+screenshots/
+qa_grid.json
+__pycache__/
+*.rgba
+foil.key
+client.log
+foil.crt
