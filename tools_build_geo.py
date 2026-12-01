@@ -1,4 +1,4 @@
-import json, math, gzip, heapq, numpy as np
+import json, math, gzip, heapq, os, numpy as np
 
 R = 6378137.0
 LAT0, LON0 = 48.355, -4.55
@@ -298,5 +298,5 @@ js = ["// geo.js — GENERATED: OSM coastline + landmarks, SRTM land/water, A* w
       f'{{name:"PONT DE RECOUVRANCE",x:{bx:.1f},z:{bz:.1f}}},'
       f'{{name:"PLAGE DU MOULIN BLANC",x:{sx:.1f},z:{sz:.1f}}}'
       "];"]
-open("/home/bzhwindtalker/foil-rush/geo.js","w").write("\n".join(js)+"\n")
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo.js"), "w").write("\n".join(js) + "\n")
 print("geo.js", len("\n".join(js)), "bytes")
